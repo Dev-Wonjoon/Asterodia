@@ -100,7 +100,7 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
     }
     return <>
         {conversion && <BatchConvertPanel selection={conversion} allowReveal={false} onClose={() => setConversion(null)} onChanged={() => { void store.refresh() }} />}
-        {explorerId !== null && <AlbumExplorer allowReveal={false} allowConversion={editEnabled} mediaId={explorerId} onClose={() => setExplorerId(null)} onChanged={() => { void store.refresh() }} />}
+        {explorerId !== null && <AlbumExplorer allowReveal={false} allowConversion={editEnabled} mediaId={explorerId} initialFilter={filter} onClose={() => setExplorerId(null)} onChanged={() => { void store.refresh() }} />}
         <div hidden={explorerId !== null} inert={explorerId !== null} className="h-full">
         <MediaEditLauncher compact controlRef={editor} allowReveal={false} disabled={!editEnabled} />
         {viewer && <MediaViewer {...viewer} onClose={closeViewer} />}

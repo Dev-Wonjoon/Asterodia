@@ -2,8 +2,10 @@ package mediaedit_test
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -200,5 +202,119 @@ func TestBatchOverlappingSelectionsQueueEachFileOnce(t *testing.T) {
 	}
 	if job := awaitBatch(t, f, result.Jobs[0].ID); job.State != "completed" {
 		t.Fatal(job)
+	}
+}
+
+func TestBatchLocalConvertsUnregisteredFilesWithoutImportingOriginals(t *testing.T) {
+	f := newFixture(t)
+	original, err := os.ReadFile(f.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{filepath.Join(f.root, "외부 영상 하나.mp4"), filepath.Join(f.root, "외부 영상 둘.mp4")}
+	for _, path := range paths {
+		if err := os.WriteFile(path, original, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, mode := range []string{"webp", "convert"} {
+		req := mediaedit.BatchRequest{RequestID: uuid.NewString(), Mode: mode, Duration: 30, Width: 64, FPS: 10, Format: engine.FormatOptions{Type: "audio", Extension: "flac", AudioCodec: "flac"}}
+		result := success[mediaedit.BatchResult](t, f.service.BatchLocal(t.Context(), req, append(paths, paths[0])))
+		if len(result.Jobs) != 2 || len(result.Failures) != 0 {
+			t.Fatal(result)
+		}
+		if result.Jobs[0].Options.Batch.SourceKey == result.Jobs[1].Options.Batch.SourceKey {
+			t.Fatal("external sources collapsed")
+		}
+		replay := success[mediaedit.BatchResult](t, f.service.BatchLocal(t.Context(), req, []string{paths[1], paths[0]}))
+		if len(replay.Jobs) != 2 || replay.Jobs[0].ID != result.Jobs[0].ID {
+			t.Fatal("local replay duplicated jobs", replay)
+		}
+		encoded, err := json.Marshal(result)
+		if err != nil || strings.Contains(string(encoded), filepath.Base(f.root)) {
+			t.Fatal("external paths leaked into job result", err)
+		}
+		for _, pending := range result.Jobs {
+			job := awaitBatch(t, f, pending.ID)
+			if job.State != "completed" {
+				var diagnostic string
+				_ = f.db.QueryRow("SELECT diagnostic FROM media_edit_job WHERE id=?", job.ID).Scan(&diagnostic)
+				t.Fatal(job, diagnostic)
+			}
+			path := success[string](t, f.service.ResultPath(t.Context(), mediaedit.Request{ID: job.ID}))
+			if _, err := os.Stat(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil || sha256.Sum256(data) != sha256.Sum256(original) {
+			t.Fatal("dropped original changed", err)
+		}
+		var count int
+		if err := f.db.QueryRow("SELECT count(*) FROM media_file WHERE filepath=?", path).Scan(&count); err != nil || count != 0 {
+			t.Fatal("dropped original was imported", count, err)
+		}
+	}
+	if f.service.Batch(t.Context(), mediaedit.BatchRequest{RequestID: uuid.NewString(), Mode: "webp", Duration: 1, Width: 64, FPS: 10}).OK {
+		t.Fatal("public batch accepted empty gallery selection")
+	}
+}
+
+func TestBatchLocalValidatesSourcesAndRetrySnapshot(t *testing.T) {
+	f := newFixture(t)
+	req := mediaedit.BatchRequest{RequestID: uuid.NewString(), Mode: "webp", Duration: 1, Width: 64, FPS: 10}
+	if f.service.BatchLocal(t.Context(), req, []string{"relative.mp4"}).OK {
+		t.Fatal("accepted relative path")
+	}
+	bad := req
+	bad.Duration = 30.01
+	if f.service.BatchLocal(t.Context(), bad, []string{f.source}).OK {
+		t.Fatal("local WebP exceeded 30 seconds")
+	}
+	// The same physical source selected in the gallery and dropped is queued once.
+	mixed := req
+	mixed.RequestID = uuid.NewString()
+	mixed.Selection = []mediaedit.BatchSelection{batchSource(t, f)}
+	result := success[mediaedit.BatchResult](t, f.service.BatchLocal(t.Context(), mixed, []string{f.source}))
+	if len(result.Jobs) != 1 {
+		t.Fatal("mixed source duplicated", result)
+	}
+	if got := awaitBatch(t, f, result.Jobs[0].ID); got.State != "completed" {
+		t.Fatal(got)
+	}
+	unsupported := filepath.Join(f.root, "unsupported.txt")
+	if err := os.WriteFile(unsupported, []byte("text"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	req.RequestID = uuid.NewString()
+	req.Start = 100
+	result = success[mediaedit.BatchResult](t, f.service.BatchLocal(t.Context(), req, []string{f.source, unsupported, filepath.Join(f.root, "missing.mp4")}))
+	if len(result.Jobs) != 1 || len(result.Failures) != 2 {
+		t.Fatal(result)
+	}
+	job := awaitBatch(t, f, result.Jobs[0].ID)
+	if job.State != "failed" {
+		t.Fatal(job)
+	}
+	retry := success[mediaedit.Job](t, f.service.RetryBatch(t.Context(), mediaedit.Request{ID: job.ID}))
+	if retry.Options.Batch.SourceKey != job.Options.Batch.SourceKey || retry.ID == job.ID {
+		t.Fatal("external retry lost source", retry)
+	}
+	if got := awaitBatch(t, f, retry.ID); got.State != "failed" {
+		t.Fatal(got)
+	}
+	file, err := os.OpenFile(f.source, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.Write([]byte("changed"))
+	file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.service.RetryBatch(t.Context(), mediaedit.Request{ID: retry.ID}).OK {
+		t.Fatal("retry accepted a changed external source")
 	}
 }

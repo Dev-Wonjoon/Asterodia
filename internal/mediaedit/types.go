@@ -3,6 +3,7 @@ package mediaedit
 import "github.com/Dev-Wonjoon/Asterodia/internal/engine"
 
 type PrepareRequest struct {
+	LocalSource    bool    `json:"localSource,omitempty"`
 	Batch          bool    `json:"batch,omitempty"`
 	QuickVideo     bool    `json:"quickVideo,omitempty"`
 	OriginalFrames bool    `json:"originalFrames,omitempty"`

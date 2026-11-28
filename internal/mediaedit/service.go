@@ -69,7 +69,7 @@ func (s *Service) signal() {
 }
 
 func (s *Service) Prepare(ctx context.Context, req PrepareRequest) api.Result {
-	if req.Batch {
+	if req.Batch || req.LocalSource {
 		return invalid("일괄 변환 API에서 작업을 등록하세요")
 	}
 	leaveUpdate, updateAllowed := s.UpdateGate.Enter()

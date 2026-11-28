@@ -1,5 +1,5 @@
 import { translate, useLanguage } from '@renderer/shared/i18n'
-import { ListPlus, X, RefreshCw } from 'lucide-react'
+import { ListPlus, X, RefreshCw, Video, Images } from 'lucide-react'
 import { GalleryActionMenu } from './GalleryToolbar'
 import type { BulkCommand } from './useGalleryBulkActions'
 
@@ -15,17 +15,17 @@ export function GallerySelectionBar({ count, groupCount, fileCount, total, disab
     if (!count && !active) return null
     const button = 'inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-line)] px-2 text-sm disabled:opacity-40'
     const item = 'block w-full rounded px-3 py-2 text-left text-sm hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-hover)] focus:outline-none disabled:opacity-40'
-    const label = 'whitespace-nowrap'
-    return <section data-action-boundary data-detail-trigger aria-label={translate("gallery.selectedItemActions")} className="flex h-11 w-full min-w-0 items-center gap-2 rounded-lg bg-[var(--bg-sidebar)] px-2">
+    const label = 'hidden whitespace-nowrap @min-[42rem]:inline'
+    return <section data-action-boundary data-detail-trigger aria-label={translate("gallery.selectedItemActions")} className="@container flex h-11 w-full min-w-0 items-center gap-2 rounded-lg bg-[var(--bg-sidebar)] px-2">
         <div className="min-w-0 max-w-24 shrink" title={fileCount > 0 && groupCount > 0 ? translate('gallery.collectionsIndividualFiles', { collections: groupCount, files: fileCount }) : undefined}>
             <p role="status" aria-label={translate("gallery.totalSelected", { total: total ?? translate("gallery.checking"), selected: count })} className="truncate text-sm font-semibold">{translate("gallery.selection.count", { count: count })}</p>
             {fileCount > 0 && groupCount > 0 && <span className="sr-only">{translate('gallery.collectionsIndividualFiles', { collections: groupCount, files: fileCount })}</span>}
         </div>
         <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
             <button type="button" className={button} aria-label={translate('gallery.album.add')} title={translate('gallery.album.add')} disabled={disabled} onClick={onAdd}><ListPlus className="size-4" aria-hidden="true" /><span className={label}>{translate("gallery.album.add")}</span></button>
+            {onConvert && <><button type="button" className={button} aria-label={translate('conversion.convert')} title={translate('conversion.convert')} disabled={disabled} onClick={() => onConvert('convert')}><Video className="size-4" aria-hidden="true" /><span className={label}>{translate('conversion.convert')}</span></button><button type="button" className={button} aria-label={translate('conversion.webp')} title={translate('conversion.webp')} disabled={disabled} onClick={() => onConvert('webp')}><Images className="size-4" aria-hidden="true" /><span className={label}>{translate('conversion.webp')}</span></button></>}
         </div>
         <div className="shrink-0"><GalleryActionMenu label={translate("gallery.selectionActions")} visibleLabel disabled={disabled}>
-            {onConvert && <><button type="button" role="menuitem" className={item} onClick={() => onConvert('convert')}>{translate('conversion.convert')}</button><button type="button" role="menuitem" className={item} onClick={() => onConvert('webp')}>{translate('conversion.webp')}</button></>}
             <button type="button" role="menuitem" className={item} onClick={onMove}>{translate('gallery.collectInOneFolder')}</button>
             <button type="button" role="menuitem" className={item} onClick={onMerge}>{translate('gallery.merge')}</button>
             <button type="button" role="menuitem" className={item + ' text-red-500'} onClick={() => onBulk('unregister')}>{removalLabel}</button>

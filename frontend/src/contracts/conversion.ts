@@ -27,6 +27,8 @@ export interface BatchRequest {
     outputDirectory?: string
 }
 export interface BatchOptions {
+    sourceKey?: string
+    sourceKind?: 'video' | 'audio'
     id: string
     requestHash: string
     mediaId: number
@@ -42,7 +44,7 @@ export interface BatchOptions {
 }
 export interface BatchResult {
     jobs: EditJob[]
-    failures: { mediaId: number; fileId: number; message: string }[]
+    failures: { mediaId: number; fileId: number; title?: string; message: string }[]
 }
 
 export const activeConversionStates = new Set(['pending', 'running', 'verifying', 'publishing', 'stop_unconfirmed'])
@@ -55,7 +57,7 @@ export function latestBatchJobs(jobs: EditJob[]): EditJob[] {
     for (const job of jobs) {
         const batch = job.options.batch
         if (!batch) continue
-        const key = `${batch.id}:${batch.fileId}`
+        const key = `${batch.id}:${batch.sourceKey || batch.fileId}`
         const previous = latest.get(key)
         if (!previous || job.createdAt > previous.createdAt) latest.set(key, job)
     }

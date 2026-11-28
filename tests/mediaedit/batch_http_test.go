@@ -59,6 +59,9 @@ func TestMobileBatchPermissionsAndPrivateOutputPaths(t *testing.T) {
 		t.Fatal("CSRF bypass", code)
 	}
 	csrf = access.CSRF
+	if code, _ := request("POST", "/api/edit/batch", `{"requestId":"`+uuid.NewString()+`","selection":[],"mode":"webp","paths":["C:\\private\\source.mp4"]}`); code != 400 {
+		t.Fatal("mobile accepted local filesystem sources", code)
+	}
 	encoded, _ := json.Marshal(req)
 	if code, _ := request("POST", "/api/edit/batch", string(encoded)); code != 400 {
 		t.Fatal("mobile supplied output directory", code)

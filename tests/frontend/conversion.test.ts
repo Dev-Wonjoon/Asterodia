@@ -8,10 +8,12 @@ import { setLanguage } from '@renderer/shared/i18n'
 import { cleanupReact, clickButton, mount } from './reactHarness'
 
 const api = vi.hoisted(() => ({ batch: vi.fn(), formats: vi.fn(), list: vi.fn(), retryBatch: vi.fn(), cancelBatch: vi.fn(), cancel: vi.fn() }))
-vi.mock('@renderer/shared/api', () => ({ getApi: () => ({ mediaEdit: api }) }))
+const desktop = vi.hoisted(() => ({ localConversion: undefined as any, media: undefined as any }))
+vi.mock('@renderer/shared/api', () => ({ getApi: () => ({ mediaEdit: api, ...desktop }) }))
 const selection = [{ mediaId: 3, revision: 7, fileIds: [11, 12] }]
 beforeEach(() => {
     vi.useFakeTimers(); vi.resetAllMocks(); setLanguage('ko')
+    desktop.localConversion = undefined; desktop.media = undefined
     api.formats.mockResolvedValue({ ok: true, data: [{ type: 'image', extension: 'webp', videoCodecs: ['webp'], audioCodecs: [] }] })
     api.list.mockResolvedValue({ ok: true, data: { sessions: [], jobs: [] } })
     api.batch.mockResolvedValue({ ok: true, data: { jobs: [], failures: [] } })
@@ -69,4 +71,40 @@ it('cancels a batch in one request and closing the panel leaves queued work runn
     await clickButton('닫기')
     expect(close).toHaveBeenCalledOnce()
     expect(api.cancel).not.toHaveBeenCalled()
+})
+
+it('adds Explorer drops, deduplicates paths, removes targets and keeps local files on the desktop API', async () => {
+    let drop!: (paths: string[]) => void
+    const unsubscribe = vi.fn(), batch = vi.fn().mockResolvedValue({ ok: true, data: { jobs: [], failures: [] } })
+    desktop.localConversion = { onDrop: vi.fn(listener => { drop = listener; return unsubscribe }), batch }
+    const unmount = await mount(h(BatchConvertPanel, { selection, initialMode: 'webp', onClose: vi.fn() }))
+    expect(document.querySelector('[data-file-drop-target="batch-converter"]')).not.toBeNull()
+    await act(async () => drop(['C:\\clips\\하나.mp4', 'C:\\clips\\둘.mp4', 'C:\\clips\\하나.mp4']))
+    await clickButton('하나.mp4 대상에서 제거')
+    await clickButton('#11 대상에서 제거')
+    await clickButton('일괄 작업 등록')
+    expect(api.batch).not.toHaveBeenCalled()
+    expect(batch).toHaveBeenCalledWith(expect.objectContaining({ selection: [{ mediaId: 3, revision: 7, fileIds: [12] }], mode: 'webp', duration: 30 }), ['C:\\clips\\둘.mp4'])
+    const requestId = batch.mock.calls[0][0].requestId
+    await clickButton('일괄 작업 등록')
+    expect(batch.mock.calls[1][0].requestId).toBe(requestId)
+    await act(async () => drop(['C:\\clips\\셋.mp4']))
+    await clickButton('일괄 작업 등록')
+    expect(batch.mock.calls[2][0].requestId).not.toBe(requestId)
+    await unmount(); expect(unsubscribe).toHaveBeenCalledOnce()
+})
+
+it('expands a collection into removable files and submits only the remaining sources', async () => {
+    desktop.media = { get: vi.fn().mockResolvedValue({ ok: true, data: { revision: 7, title: '묶음', files: { data: [
+        { id: 11, title: '첫 영상', filepath: '/first.mp4' }, { id: 12, title: '둘째 영상', filepath: '/second.mp4' },
+    ], hasNextPage: false } } }) }
+    await mount(h(BatchConvertPanel, { selection: [{ mediaId: 3, revision: 7 }], initialMode: 'webp', onClose: vi.fn() }))
+    await clickButton('첫 영상 대상에서 제거'); await clickButton('일괄 작업 등록')
+    expect(api.batch).toHaveBeenCalledWith(expect.objectContaining({ selection: [{ mediaId: 3, revision: 7, fileIds: [12] }] }))
+})
+
+it('keeps separate external files and their retries in history even when file IDs are zero', () => {
+    const first = job('first', 0, 'completed', 1), failed = job('failed', 0, 'failed', 2), retried = job('retried', 0, 'pending', 3)
+    first.options.batch!.sourceKey = 'one'; failed.options.batch!.sourceKey = 'two'; retried.options.batch!.sourceKey = 'two'
+    expect(latestBatchJobs([first, failed, retried]).map(value => value.id)).toEqual(['retried', 'first'])
 })

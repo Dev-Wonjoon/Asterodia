@@ -76,7 +76,7 @@ function listQuery(fetcher: Awaited<ReturnType<typeof setup>>) {
     return new URL(fetcher.mock.calls.filter(([path]) => path.startsWith('/api/library?')).at(-1)![0], 'http://localhost').searchParams
 }
 async function intersect() { await act(async () => { observers.findLast(item => item.active)!.callback([{ isIntersecting: true }]); await flush() }) }
-it('opens the shared album explorer over HTTP and keeps album searches separate from the original gallery search', async () => {
+it('inherits the gallery search over HTTP, carries edits into subalbums and preserves the original search on return', async () => {
     localStorage.setItem('asterodia:expanded-albums:v1', JSON.stringify([1, 2]))
     const fetcher = await setup()
     expect(listQuery(fetcher).get('albumCards')).toBe('1')
@@ -85,10 +85,15 @@ it('opens the shared album explorer over HTTP and keeps album searches separate 
     const card = document.querySelector<HTMLElement>('article[data-album-id="1"]')!
     await act(async () => card.querySelector('[data-card-focus]')!.dispatchEvent(new MouseEvent('dblclick', { detail: 2, bubbles: true })))
     expect(document.querySelector('[aria-label="앨범 탐색기"]')).not.toBeNull()
+    expect(document.querySelector<HTMLInputElement>('[aria-label="미디어 검색"]')!.value).toBe('기존 검색')
+    const initialQuery = new URL(fetcher.mock.calls.filter(([path]) => path.startsWith('/api/albums/1/contents?')).at(-1)![0], 'http://localhost').searchParams
+    expect(initialQuery.get('q')).toBe('기존 검색')
     await input('미디어 검색', '앨범 검색'); await act(async () => vi.advanceTimersByTimeAsync(310))
     const query = new URL(fetcher.mock.calls.filter(([path]) => path.startsWith('/api/albums/1/contents?')).at(-1)![0], 'http://localhost').searchParams
     expect(query.get('q')).toBe('앨범 검색'); expect(listQuery(fetcher).get('q')).toBe('기존 검색')
     await act(async () => document.querySelector('[data-explorer-key="album:40"]')!.dispatchEvent(new MouseEvent('dblclick', { detail: 2, bubbles: true })))
+    const childQuery = new URL(fetcher.mock.calls.filter(([path]) => path.startsWith('/api/albums/40/contents?')).at(-1)![0], 'http://localhost').searchParams
+    expect(childQuery.get('q')).toBe('앨범 검색')
     expect(document.querySelector('[data-explorer-key="file:41"] img')?.getAttribute('src')).toBe('/api/files/41/thumbnail')
     await clickButton('갤러리')
     expect(document.querySelector('[aria-label="앨범 탐색기"]')).toBeNull()

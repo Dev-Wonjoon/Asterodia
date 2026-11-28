@@ -645,7 +645,7 @@ it('switches normal and selection tools in the same header until the selection i
  expect([...document.querySelectorAll('button')].some(item=>item.getAttribute('aria-label')==='게시글 1 더보기')).toBe(true)
  expect(toolbar.isConnected).toBe(false)
  expect(document.querySelector('[data-gallery-header-mode=selection]')).not.toBeNull()
- expect([...bar.querySelectorAll('button')].map(item=>item.textContent)).toEqual(['앨범에 추가','선택 작업','','선택 해제'])
+ expect([...bar.querySelectorAll('button')].map(item=>item.textContent)).toEqual(['앨범에 추가','일괄 형식 변환','WebP 일괄 제작','선택 작업','','선택 해제'])
  await clickButton('선택 해제')
  expect(header.querySelector('[role=status]')).toBeNull()
  expect(document.querySelector('[aria-label="선택 항목 작업"]')).toBeNull()
@@ -773,7 +773,7 @@ it('moves a mixed selection with per-file scope and clears every kind of selecti
 
 
 it('connects Explorer mouse selection and double-click album navigation to gallery cards', async () => {
- setup(); await mount(h(GalleryPage))
+ setup(); await mount(h(GalleryPage, { filter: { keyword: '사과' } }))
  const first = document.querySelector<HTMLButtonElement>('article[data-album-id="1"] [data-card-select]')!
  const second = document.querySelector<HTMLButtonElement>('article[data-album-id="2"] [data-card-select]')!
  await act(async () => first.dispatchEvent(new MouseEvent('click', { bubbles:true, detail:1 })))
@@ -787,7 +787,7 @@ it('connects Explorer mouse selection and double-click album navigation to galle
  await act(async () => second.dispatchEvent(new MouseEvent('click', { bubbles:true, detail:1 })))
  await act(async () => second.dispatchEvent(new MouseEvent('dblclick', { bubbles:true, detail:2 })))
  expect(document.querySelector('[aria-label="앨범 탐색기"]')).not.toBeNull()
- expect(api.media.exploreAlbum).toHaveBeenLastCalledWith(expect.objectContaining({mediaId:2}))
+ expect(api.media.exploreAlbum).toHaveBeenLastCalledWith(expect.objectContaining({mediaId:2,filter:expect.objectContaining({keyword:'사과'})}))
 })
 
 it('freezes selected groups in the merge dialog and creates one combined job', async () => {

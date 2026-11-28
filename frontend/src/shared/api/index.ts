@@ -34,6 +34,10 @@ function cookieState(value: CookieTransport): CookieState {
 }
 
 const api: AppApi = {
+    localConversion: {
+        onDrop: listener => Events.On('conversion:files-dropped', event => listener(event.data as string[])),
+        batch: (request, paths) => response(MediaEditService.BatchLocal(wire(request), paths)),
+    },
     onMediaMetadataUpdated: listener => Events.On('media:metadata-updated', () => listener()),
     windowFullscreen: {
         enter: async () => { if (await Window.IsFullscreen()) return false; await Window.Fullscreen(); return true; },

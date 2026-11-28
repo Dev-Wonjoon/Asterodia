@@ -12,6 +12,53 @@ import (
 
 func albumParent(id int64) *int64 { return &id }
 
+func TestAlbumExplorerKeywordFiltersIndividualFiles(t *testing.T) {
+	root := migrationRoot(t)
+	db := latestDB(t, filepath.Join(root, "file-keyword.db"))
+	catalog := media.NewService(db)
+	for id, title := range []string{"사과 원본", "사과 묶음", "다른 원본"} {
+		addModernMedia(t, db, int64(id+1), fmt.Sprintf("https://example.test/fruit/%d", id), title, filepath.Join(root, fmt.Sprintf("%d.mp4", id)), fmt.Sprint(id))
+	}
+	execDB(t, db, `UPDATE media_file SET title='사과 사진',relative_path='apple.mp4' WHERE id=1;
+UPDATE media_file SET title='배 사진',relative_path='pear.mp4' WHERE id=2;
+UPDATE media_file SET title='사과 영상',relative_path='apple-video.mp4' WHERE id=3;
+INSERT INTO media_file(id,media_id,file_key,storage_kind,filepath,title,relative_path,kind,position,created_at)VALUES(4,1,'grape','unverified_legacy','grape.mp4','포도 사진','grape.mp4','video',1,1000)`)
+	album := albumObject(t, catalog.SaveAlbum(t.Context(), media.AlbumRequest{Title: albumTitle("사과 앨범"), AddFileIDs: []int64{1, 2, 3, 4}}))
+	albumID := album["id"].(int64)
+	execDB(t, db, "INSERT INTO tag(id,name)VALUES(1,'앨범메타');INSERT INTO media_tag(media_id,tag_id)VALUES(?,1)", albumID)
+	for _, recursive := range []bool{false, true} {
+		seen := map[int64]bool{}
+		for offset := 0; offset < 2; offset++ {
+			page := albumObject(t, catalog.ExploreAlbum(t.Context(), media.ExploreAlbumRequest{MediaID: albumID, Filter: media.Filter{Keyword: "사과"}, Recursive: recursive, Limit: 1, Offset: offset}))
+			entries := page["data"].([]media.Object)
+			if page["total"] != int64(2) || len(entries) != 1 || page["hasNextPage"] != (offset == 0) {
+				t.Fatal("keyword pagination included unrelated siblings", page)
+			}
+			seen[entries[0]["file"].(media.Object)["id"].(int64)] = true
+		}
+		if len(seen) != 2 || !seen[1] || !seen[3] {
+			t.Fatal("nonmatching album members appeared", seen)
+		}
+	}
+	for _, test := range []struct {
+		id      int64
+		keyword string
+		total   int64
+	}{
+		{1, "사과", 1}, {2, "사과", 0}, {albumID, "배", 1}, {albumID, "앨범메타", 0},
+	} {
+		page := albumObject(t, catalog.ExploreAlbum(t.Context(), media.ExploreAlbumRequest{MediaID: test.id, Filter: media.Filter{Keyword: test.keyword}}))
+		if page["total"] != test.total {
+			t.Fatalf("%+v: %v", test, page)
+		}
+	}
+	// Choosing an album tag explicitly still includes all tagged album members.
+	page := albumObject(t, catalog.ExploreAlbum(t.Context(), media.ExploreAlbumRequest{MediaID: albumID, Filter: media.Filter{Tags: []string{"앨범메타"}}}))
+	if page["total"] != int64(4) {
+		t.Fatal("explicit album tag filter changed", page)
+	}
+}
+
 func TestAlbumExplorerHierarchySearchAndPagination(t *testing.T) {
 	root := migrationRoot(t)
 	db := latestDB(t, filepath.Join(root, "explorer.db"))

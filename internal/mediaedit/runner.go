@@ -119,7 +119,7 @@ func (s *Service) progress(table, id string, from, to int) func(int) {
 func (s *Service) source(ctx context.Context, id string) (*os.File, string, error) {
 	var path, identity, mtime string
 	var size int64
-	err := s.store.db.QueryRowContext(ctx, `SELECT source_path,source_identity,source_size,source_mtime FROM media_edit_session WHERE id=? AND source_file_id IS NOT NULL`, id).Scan(&path, &identity, &size, &mtime)
+	err := s.store.db.QueryRowContext(ctx, `SELECT source_path,source_identity,source_size,source_mtime FROM media_edit_session WHERE id=? AND (source_file_id IS NOT NULL OR (json_extract(request_json,'$.batch')=1 AND json_extract(request_json,'$.localSource')=1))`, id).Scan(&path, &identity, &size, &mtime)
 	if err != nil {
 		return nil, "", err
 	}

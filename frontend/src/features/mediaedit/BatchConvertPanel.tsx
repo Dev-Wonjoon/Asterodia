@@ -10,6 +10,10 @@ import { MediaFormatFields, formatFieldClass, useOutputFormats } from './MediaFo
 
 const button = 'rounded-lg border border-[var(--border-line)] px-3 py-2 text-sm disabled:opacity-40'
 const defaultQuality: EditQuality = { preset: 'balanced', quality: 80, effort: 'normal', lossless: false }
+type Target = { selection: MoveSelection; title: string }
+const initialTargets = (values: MoveSelection[]): Target[] => values.flatMap(value => value.fileIds?.length
+    ? value.fileIds.map(id => ({ selection: { ...value, fileIds: [id] }, title: `#${id}` }))
+    : [{ selection: value, title: `#${value.mediaId}` }])
 
 export function BatchConvertPanel({ selection, initialMode = 'convert', onClose, onChanged, allowReveal = true }: {
     selection: MoveSelection[]; initialMode?: 'convert' | 'webp'; onClose(): void; onChanged?(): void; allowReveal?: boolean
@@ -26,10 +30,48 @@ export function BatchConvertPanel({ selection, initialMode = 'convert', onClose,
     const [failures, setFailures] = useState<BatchResult['failures']>([]), [error, setError] = useState('')
     const [statusError, setStatusError] = useState('')
     const [busy, setBusy] = useState(false)
+    const [targets, setTargets] = useState(() => initialTargets(selection))
+    const [paths, setPaths] = useState<string[]>([])
+    const [reading, setReading] = useState(false), [sourceError, setSourceError] = useState(''), [reload, setReload] = useState(0)
+    const local = allowReveal ? getApi().localConversion : undefined
     const request = useRef<{ key: string; value: BatchRequest } | null>(null)
     const lock = useRef(false), alive = useRef(true), changed = useRef(onChanged)
     const notified = useRef(new Set<string>())
     changed.current = onChanged
+
+    useEffect(() => {
+        if (!selection.length || !getApi().media?.get) return
+        let disposed = false
+        setReading(true); setSourceError('')
+        void (async () => {
+            const expanded = new Map<number, Target>()
+            for (const selected of selection) {
+                let offset = 0, more = true
+                const wanted = selected.fileIds?.length ? new Set(selected.fileIds) : null
+                while (more && (!wanted || wanted.size)) {
+                    const result = await getApi().media.get({ mediaId: selected.mediaId, fileLimit: 100, fileOffset: offset })
+                    if (disposed) return
+                    if (!result.ok) throw new Error(translateError(result.error))
+                    if (result.data.revision !== selected.revision) throw new Error(translate('conversion.sourcesChanged'))
+                    for (const file of result.data.files.data) {
+                        if (wanted && !wanted.delete(file.id)) continue
+                        expanded.set(file.id, { selection: { ...selected, fileIds: [file.id] }, title: file.title || file.relativePath || file.filepath.split(/[\\/]/).pop() || result.data.title })
+                        if (expanded.size > 500) throw new Error(translate('conversion.sourceLimit'))
+                    }
+                    offset += result.data.files.data.length
+                    more = result.data.files.hasNextPage && result.data.files.data.length > 0
+                }
+                if (wanted?.size) throw new Error(translate('conversion.sourcesChanged'))
+            }
+            if (!disposed) setTargets([...expanded.values()])
+        })().catch(failure => { if (!disposed) setSourceError(failure instanceof Error ? failure.message : translate('conversion.requestFailed')) })
+            .finally(() => { if (!disposed) setReading(false) })
+        return () => { disposed = true }
+    }, [selection, reload])
+    useEffect(() => local?.onDrop(values => {
+        if (lock.current || !alive.current || !Array.isArray(values)) return
+        setPaths(previous => [...new Set([...previous, ...values.filter(value => typeof value === 'string')])])
+    }), [local])
 
     useEffect(() => {
         alive.current = true
@@ -86,12 +128,17 @@ export function BatchConvertPanel({ selection, initialMode = 'convert', onClose,
         finally { lock.current = false; if (alive.current) setBusy(false) }
     }
     function submit() {
-        if (!selection.length || !available || mode === 'webp' && !validWebP) return
+        if (!targets.length && !paths.length || reading || sourceError || targets.length + paths.length > 500 || !available || mode === 'webp' && !validWebP) return
         void action(async () => {
-            const options = { selection, mode, format, start, duration, width, fps, loop, quality, ...(directory ? { outputDirectory: directory } : {}) }
-            const key = JSON.stringify(options)
+            const grouped = new Map<number, MoveSelection>()
+            for (const target of targets) {
+                const value = target.selection, previous = grouped.get(value.mediaId)
+                grouped.set(value.mediaId, previous ? { ...value, fileIds: previous.fileIds && value.fileIds ? [...previous.fileIds, ...value.fileIds] : undefined } : value)
+            }
+            const options = { selection: [...grouped.values()], mode, format, start, duration, width, fps, loop, quality, ...(directory ? { outputDirectory: directory } : {}) }
+            const key = JSON.stringify([options, paths])
             if (request.current?.key !== key) request.current = { key, value: { ...options, requestId: crypto.randomUUID() } }
-            const result = await getApi().mediaEdit.batch(request.current.value)
+            const result = paths.length && local ? await local.batch(request.current.value, paths) : await getApi().mediaEdit.batch(request.current.value)
             if (!result.ok) { request.current = null; throw new Error(translateError(result.error)) }
             if (!alive.current) return
             setFailures(result.data.failures)
@@ -116,10 +163,20 @@ export function BatchConvertPanel({ selection, initialMode = 'convert', onClose,
         <section ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={title} className="max-h-[90dvh] w-[min(56rem,calc(100vw-2rem))] space-y-4 overflow-y-auto p-5 text-[var(--text-main)]">
             <div className="flex items-center justify-between gap-3"><h2 id={title} className="text-lg font-semibold">{translate('conversion.title')}</h2><button className={button} onClick={onClose}>{translate('common.close')}</button></div>
             <p className="text-sm text-[var(--text-muted)]">{translate('conversion.description')}</p>
+            <section aria-label={translate('conversion.sources')} className="space-y-2">
+                <p className="text-sm">{translate('conversion.selectedFiles', { count: targets.length + paths.length })}</p>
+                {local && <div data-file-drop-target="batch-converter" aria-disabled={busy} className="rounded-lg border-2 border-dashed border-[var(--border-line)] p-5 text-center text-sm [&.file-drop-target-active]:border-[var(--color-primary)] [&.file-drop-target-active]:bg-[var(--bg-active)]">{translate('conversion.dropFiles')}</div>}
+                {reading && <p role="status">{translate('gallery.loading')}</p>}
+                {sourceError && <p role="alert">{sourceError} <button className={button} onClick={() => setReload(value => value + 1)}>{translate('common.retry')}</button></p>}
+                {targets.length + paths.length > 500 && <p role="alert">{translate('conversion.sourceLimit')}</p>}
+                <ul className="max-h-40 space-y-1 overflow-y-auto text-sm">
+                    {targets.map((target, index) => <li key={`${target.selection.mediaId}:${target.selection.fileIds?.[0] ?? 'all'}`} className="flex items-center justify-between gap-2"><span className="min-w-0 truncate">{target.title}</span><button className={button} disabled={busy || reading} aria-label={translate('conversion.removeSource', { name: target.title })} onClick={() => setTargets(values => values.filter((_, i) => i !== index))}>{translate('common.remove')}</button></li>)}
+                    {paths.map(path => { const name = path.split(/[\\/]/).pop() || path; return <li key={path} className="flex items-center justify-between gap-2"><span className="min-w-0 truncate">{name}</span><button className={button} disabled={busy} aria-label={translate('conversion.removeSource', { name })} onClick={() => setPaths(values => values.filter(value => value !== path))}>{translate('common.remove')}</button></li> })}
+                </ul>
+            </section>
             <fieldset disabled={busy} className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-3">
-                    <p className="text-sm">{translate('conversion.selected', { count: selection.length })}</p>
-                    {!selection.length && <p className="text-sm text-[var(--text-muted)]">{translate('conversion.selectFirst')}</p>}
+                    {!targets.length && !paths.length && <p className="text-sm text-[var(--text-muted)]">{translate('conversion.selectFirst')}</p>}
                     <label className="block text-sm">{translate('conversion.mode')}<select className={formatFieldClass} value={mode} onChange={event => setMode(event.target.value as typeof mode)}>
                         <option value="convert">{translate('conversion.convert')}</option><option value="webp">{translate('conversion.webp')}</option>
                     </select></label>
@@ -143,12 +200,12 @@ export function BatchConvertPanel({ selection, initialMode = 'convert', onClose,
                     <p className="text-sm">{translate('conversion.output')}</p><p className="break-all text-xs text-[var(--text-muted)]">{directory || translate('conversion.defaultDirectory')}</p>
                     {allowReveal && <div className="flex gap-2"><button className={button} onClick={() => void action(async () => { const path = await getApi().chooseEditOutputDirectory(); if (path && alive.current) setDirectory(path) })}>{translate('conversion.chooseDirectory')}</button>{directory && <button className={button} onClick={() => setDirectory('')}>{translate('conversion.resetDirectory')}</button>}</div>}
                     {formatError && <p role="alert" className="text-sm text-red-500">{translateMessage(formatError)}</p>}
-                    <button disabled={busy || !selection.length || !available || mode === 'webp' && !validWebP} className={button + ' bg-[var(--color-primary)] text-white'} onClick={submit}>{translate('conversion.enqueue')}</button>
+                    <button disabled={busy || reading || !!sourceError || !targets.length && !paths.length || targets.length + paths.length > 500 || !available || mode === 'webp' && !validWebP} className={button + ' bg-[var(--color-primary)] text-white'} onClick={submit}>{translate('conversion.enqueue')}</button>
                 </div>
             </fieldset>
             {error && <p role="alert" className="text-sm text-red-500">{translateMessage(error)}</p>}
             {statusError && <p role="alert" className="text-sm text-red-500">{translateMessage(statusError)}</p>}
-            {failures.length > 0 && <ul className="max-h-32 overflow-y-auto text-sm text-red-500">{failures.map((item, i) => <li key={i}>{item.fileId || item.mediaId}: {translateMessage(item.message)}</li>)}</ul>}
+            {failures.length > 0 && <ul className="max-h-32 overflow-y-auto text-sm text-red-500">{failures.map((item, i) => <li key={i}>{item.title || item.fileId || item.mediaId}: {translateMessage(item.message)}</li>)}</ul>}
             <h3 className="font-semibold">{translate('conversion.history')}</h3>
             {!jobs.length && <p className="text-sm text-[var(--text-muted)]">{translate('conversion.noJobs')}</p>}
             {batchIDs.map(id => {

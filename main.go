@@ -10,6 +10,7 @@ import (
 	"github.com/Dev-Wonjoon/Asterodia/internal/desktop"
 	"github.com/Dev-Wonjoon/Asterodia/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
 
@@ -61,8 +62,9 @@ func main() {
 	}
 	updates.Start()
 
-	app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title: "Asterodia",
+	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title:          "Asterodia",
+		EnableFileDrop: true,
 		// Window sized to the golden ratio (1000 / 618 ≈ 1.618).
 		Width:  1000,
 		Height: 618,
@@ -73,6 +75,12 @@ func main() {
 		},
 		BackgroundColour: application.NewRGB(6, 7, 15),
 		URL:              "/",
+	})
+	window.OnWindowEvent(events.Common.WindowFilesDropped, func(event *application.WindowEvent) {
+		target := event.Context().DropTargetDetails()
+		if target != nil && target.Attributes["data-file-drop-target"] == "batch-converter" {
+			app.Event.Emit("conversion:files-dropped", event.Context().DroppedFiles())
+		}
 	})
 
 	// Run the application. This blocks until the application has been exited.

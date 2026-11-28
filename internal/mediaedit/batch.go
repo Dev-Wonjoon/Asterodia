@@ -42,6 +42,8 @@ type BatchRequest struct {
 	OutputDirectory string                  `json:"outputDirectory,omitempty"`
 }
 type BatchOptions struct {
+	SourceKey   string               `json:"sourceKey,omitempty"`
+	SourceKind  string               `json:"sourceKind,omitempty"`
 	ID          string               `json:"id"`
 	RequestHash string               `json:"requestHash"`
 	MediaID     int64                `json:"mediaId"`
@@ -56,6 +58,7 @@ type BatchOptions struct {
 	Loop        int                  `json:"loop"`
 }
 type BatchFailure struct {
+	Title   string `json:"title,omitempty"`
 	MediaID int64  `json:"mediaId"`
 	FileID  int64  `json:"fileId"`
 	Message string `json:"message"`
@@ -75,12 +78,25 @@ func (s *Service) Formats(ctx context.Context) api.Result {
 
 // Batch snapshots sources and queues durable jobs; encoding never runs in this request.
 func (s *Service) Batch(ctx context.Context, req BatchRequest) api.Result {
+	return s.batch(ctx, req, nil)
+}
+
+// BatchLocal is a desktop binding only. The HTTP batch endpoint never accepts
+// filesystem paths; dropped originals remain outside the media catalog.
+func (s *Service) BatchLocal(ctx context.Context, req BatchRequest, paths []string) api.Result {
+	if len(paths) == 0 {
+		return invalid("변환할 파일을 추가하세요")
+	}
+	return s.batch(ctx, req, paths)
+}
+
+func (s *Service) batch(ctx context.Context, req BatchRequest, paths []string) api.Result {
 	leave, allowed := s.UpdateGate.Enter()
 	if !allowed {
 		return api.Failure("UPDATE_RESTARTING", api.UpdateBlocked)
 	}
 	defer leave()
-	if !validID(req.RequestID) || len(req.Selection) == 0 || len(req.Selection) > maxBatchFiles || (req.Mode != "convert" && req.Mode != "webp") {
+	if !validID(req.RequestID) || len(req.Selection)+len(paths) == 0 || len(req.Selection)+len(paths) > maxBatchFiles || (req.Mode != "convert" && req.Mode != "webp") {
 		return invalid("일괄 변환 대상을 최대 500개까지 선택하세요")
 	}
 	output := CreateRequest{OutputDirectory: req.OutputDirectory}
@@ -160,7 +176,24 @@ func (s *Service) Batch(ctx context.Context, req BatchRequest) api.Result {
 		req.Selection = append(req.Selection, selected)
 	}
 	sort.Slice(req.Selection, func(a, b int) bool { return req.Selection[a].MediaID < req.Selection[b].MediaID })
-	fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(raw(req))))
+	localPaths := make([]string, 0, len(paths))
+	seenPaths := map[string]bool{}
+	for _, path := range paths {
+		if !filepath.IsAbs(path) {
+			return invalid("PC의 원본 파일을 선택하세요")
+		}
+		path = filepath.Clean(path)
+		if !seenPaths[path] {
+			localPaths = append(localPaths, path)
+			seenPaths[path] = true
+		}
+	}
+	sort.Strings(localPaths)
+	fingerprintInput := raw(req)
+	if len(localPaths) > 0 {
+		fingerprintInput += raw(localPaths)
+	}
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(fingerprintInput)))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.halted || s.done == nil {
@@ -201,6 +234,7 @@ func (s *Service) Batch(ctx context.Context, req BatchRequest) api.Result {
 		return invalid("PC의 저장 폴더를 확인하세요")
 	}
 	seen := map[int64]bool{}
+	seenIdentities := map[string]bool{}
 	checked := map[int64]error{}
 	for _, selected := range req.Selection {
 		checked[selected.MediaID] = media.CheckWrite(ctx, tx, selected.MediaID, selected.Revision)
@@ -289,6 +323,7 @@ func (s *Service) Batch(ctx context.Context, req BatchRequest) api.Result {
 				failure("원본 파일 정보를 확인할 수 없습니다")
 				continue
 			}
+			seenIdentities[identity] = true
 			sessionID, jobID := uuid.NewString(), uuid.NewString()
 			prepare := PrepareRequest{Batch: true, RequestID: sessionID, FileID: f.id, Kind: "trim", QuickVideo: true, FullSource: true, FPS: 1000}
 			batch := &BatchOptions{ID: req.RequestID, RequestHash: fingerprint, MediaID: selected.MediaID, FileID: f.id, Title: f.title, Mode: req.Mode, Format: req.Format, Start: req.Start, Duration: req.Duration, Width: req.Width, FPS: req.FPS, Loop: req.Loop}
@@ -311,6 +346,54 @@ func (s *Service) Batch(ctx context.Context, req BatchRequest) api.Result {
 		if len(sources) == 0 {
 			result.Failures = append(result.Failures, BatchFailure{MediaID: selected.MediaID, Message: "변환할 파일이 없습니다"})
 		}
+	}
+	localCount := 0
+	for _, path := range localPaths {
+		title := filepath.Base(path)
+		failure := func(message string) {
+			result.Failures = append(result.Failures, BatchFailure{Title: title, Message: message})
+		}
+		kind := engine.LocalKind(path)
+		if (kind != "video" && kind != "audio") || (req.Mode == "webp" || req.Format.Type == "video") && kind != "video" {
+			failure("선택한 출력으로 변환할 수 없는 파일 종류입니다")
+			continue
+		}
+		pin, e := openBatchSource(path)
+		if e != nil {
+			failure("원본 파일을 열 수 없습니다")
+			continue
+		}
+		identity, e := media.FileIdentity(pin)
+		info, se := pin.Stat()
+		pin.Close()
+		if e != nil || se != nil || !info.Mode().IsRegular() {
+			failure("원본 파일 정보를 확인할 수 없습니다")
+			continue
+		}
+		if seenIdentities[identity] {
+			continue
+		}
+		seenIdentities[identity] = true
+		localCount++
+		if len(seen)+localCount > maxBatchFiles || queued >= 1000 {
+			return api.Failure("LIMIT_EXCEEDED", "한 번에 최대 500개, 대기 작업 최대 1000개까지 등록할 수 있습니다")
+		}
+		sessionID, jobID := uuid.NewString(), uuid.NewString()
+		sourceKey := uuid.NewSHA1(uuid.NameSpaceOID, []byte(identity)).String()
+		prepare := PrepareRequest{Batch: true, LocalSource: true, RequestID: sessionID, Kind: "trim", QuickVideo: true, FullSource: true, FPS: 1000}
+		batch := &BatchOptions{ID: req.RequestID, RequestHash: fingerprint, SourceKey: sourceKey, SourceKind: kind, Title: title, Mode: req.Mode, Format: req.Format, Start: req.Start, Duration: req.Duration, Width: req.Width, FPS: req.FPS, Loop: req.Loop}
+		create := CreateRequest{RequestID: jobID, SessionID: sessionID, Kind: "convert", OutputDirectory: req.OutputDirectory, Batch: batch, Quality: req.Quality}
+		if req.Mode == "webp" {
+			create.Kind = "webp"
+		}
+		if _, e = tx.ExecContext(ctx, `INSERT INTO media_edit_session(id,source_file_id,source_uuid,source_path,source_title,source_identity,source_size,source_mtime,request_json,state,progress,created_at,updated_at,render_version) VALUES(?,NULL,?,?,?,?,?,?,?,'ready',100,?,?,2)`, sessionID, sourceKey, path, title, identity, info.Size(), fmt.Sprint(info.ModTime().UnixNano()), raw(prepare), now(), now()); e != nil {
+			return fail(e)
+		}
+		if _, e = tx.ExecContext(ctx, `INSERT INTO media_edit_job(id,session_id,request_json,state,output_root,result_uuid,created_at,updated_at) VALUES(?,?,?,'pending',?,?,?,?)`, jobID, sessionID, raw(create), root, uuid.NewString(), now(), now()); e != nil {
+			return fail(e)
+		}
+		result.Jobs = append(result.Jobs, Job{ID: jobID, SessionID: sessionID, Options: create, State: "pending", CreatedAt: now()})
+		queued++
 	}
 	if err = tx.Commit(); err != nil {
 		return fail(err)
@@ -355,7 +438,7 @@ func (s *Service) RetryBatch(ctx context.Context, req Request) api.Result {
 		return api.Failure("LIMIT_EXCEEDED", "대기 작업이 가득 찼습니다")
 	}
 	var active int
-	if err = s.store.db.QueryRowContext(ctx, `SELECT count(*) FROM media_edit_job WHERE json_extract(request_json,'$.batch.id')=? AND json_extract(request_json,'$.batch.fileId')=? AND state IN ('pending','running','verifying','publishing','stop_unconfirmed')`, j.Options.Batch.ID, j.Options.Batch.FileID).Scan(&active); err != nil {
+	if err = s.store.db.QueryRowContext(ctx, `SELECT count(*) FROM media_edit_job WHERE json_extract(request_json,'$.batch.id')=? AND json_extract(request_json,'$.batch.fileId')=? AND coalesce(json_extract(request_json,'$.batch.sourceKey'),'')=? AND state IN ('pending','running','verifying','publishing','stop_unconfirmed')`, j.Options.Batch.ID, j.Options.Batch.FileID, j.Options.Batch.SourceKey).Scan(&active); err != nil {
 		return fail(err)
 	}
 	if active > 0 {
@@ -430,9 +513,11 @@ func (s *Service) renderBatch(ctx context.Context, j Job, v Session, destination
 		duration := min(b.Duration, *meta.Duration-b.Start)
 		return duration, s.editor.QuickWebP(ctx, path, destination, b.Start, duration, b.Width, b.FPS, b.Loop, j.Options.Quality, progress)
 	}
-	var kind string
-	if err = s.store.db.QueryRowContext(ctx, "SELECT kind FROM media_file WHERE id=?", b.FileID).Scan(&kind); err != nil {
-		return 0, err
+	kind := b.SourceKind
+	if b.SourceKey == "" {
+		if err = s.store.db.QueryRowContext(ctx, "SELECT kind FROM media_file WHERE id=?", b.FileID).Scan(&kind); err != nil {
+			return 0, err
+		}
 	}
 	if kind != "audio" && kind != "video" {
 		return 0, fmt.Errorf("지원하지 않는 원본 형식입니다")

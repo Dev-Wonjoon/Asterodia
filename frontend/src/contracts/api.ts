@@ -16,6 +16,10 @@ import type { ContentFilters } from './media-v2';
 import type { CookieApi } from "./cookie-api";
 
 export interface AppApi {
+    localConversion?: {
+        onDrop(listener: (paths: string[]) => void): Unsubscribe;
+        batch(request: import('./conversion').BatchRequest, paths: string[]): Promise<import('./webserver-api').WebServerResult<import('./conversion').BatchResult>>;
+    };
     onMediaMetadataUpdated?(listener: () => void): Unsubscribe;
     windowFullscreen?: { enter(): Promise<boolean>; exit(): Promise<void>; onExit(listener: () => void): () => void };
     cookies: CookieApi;

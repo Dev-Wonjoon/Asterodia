@@ -528,7 +528,7 @@ export const GalleryPage = ({
 
     return (
         <>
-        {explorerId !== null && <AlbumExplorer mediaId={explorerId} onClose={() => setExplorerId(null)} onChanged={() => { void store.refresh() }} />}
+        {explorerId !== null && <AlbumExplorer mediaId={explorerId} initialFilter={filter} onClose={() => setExplorerId(null)} onChanged={() => { void store.refresh() }} />}
         <div hidden={explorerId !== null} inert={explorerId !== null} className="h-full">
         {conversion && <BatchConvertPanel selection={conversion.selection} initialMode={conversion.mode} onClose={() => setConversion(null)} onChanged={() => requestGalleryRefresh.current()} />}
         {viewer && <MediaViewer mediaId={viewer.mediaId} fileId={viewer.fileId} onClose={closeViewer} />}

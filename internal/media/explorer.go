@@ -72,13 +72,13 @@ func setAlbumParent(ctx context.Context, tx *sql.Tx, id, parent int64) error {
 	return err
 }
 
-// Explorer searches the file being displayed and the tags of its source and
-// containing album. Platform/author constraints apply to that individual file.
+// Keyword matches belong to the displayed file, not its containing album's
+// title or tags. Explicit tag filters still include source and album tags.
 func explorerFileFilter(f Filter) (string, []any) {
 	where, args := []string{"1=1"}, []any{}
 	tagOwner := "mt.media_id IN (m.id,mem.albumId)"
 	if f.Keyword != "" {
-		where = append(where, `(instr(lower(coalesce(f.title,'')||' '||coalesce(f.relative_path,'')||' '||coalesce(m.custom_title,m.source_title,'')||' '||coalesce(p.owner_name,p.owner_id,'')||' '||coalesce(pl.name,'')),lower(?))>0 OR EXISTS(SELECT 1 FROM media_tag mt JOIN tag t ON t.id=mt.tag_id WHERE `+tagOwner+` AND instr(lower(t.name),lower(?))>0))`)
+		where = append(where, `(instr(lower(coalesce(f.title,'')||' '||coalesce(f.relative_path,'')||' '||coalesce(p.owner_name,p.owner_id,'')||' '||coalesce(pl.name,'')),lower(?))>0 OR EXISTS(SELECT 1 FROM media_tag mt JOIN tag t ON t.id=mt.tag_id WHERE mt.media_id=m.id AND instr(lower(t.name),lower(?))>0))`)
 		args = append(args, f.Keyword, f.Keyword)
 	}
 	if len(f.Tags) > 0 {

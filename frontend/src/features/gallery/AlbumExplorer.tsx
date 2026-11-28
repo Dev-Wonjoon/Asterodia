@@ -4,7 +4,9 @@ import type { MoveSelection } from '@contracts/file-move-api'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeft, ArrowRight, ArrowUp, ChevronDown, Folder, Menu, RefreshCw } from 'lucide-react'
-import { translate, getLocale, useLanguage } from '@renderer/shared/i18n'
+import { translate, translateError, getLocale, useLanguage } from '@renderer/shared/i18n'
+import { blockingDialog, isTextInput, matchShortcut } from '../../../../internal/webserver/web/shortcuts.js'
+import { GalleryBulkDialog } from './GalleryBulkDialog'
 import { MediaPreview } from '@renderer/shared/components/media/MediaPreview'
 import { ContentFilterNotice } from '@renderer/shared/components/ui/ContentFilterNotice'
 import { useContentVisibility } from '@renderer/shared/hooks/useContentVisibility'
@@ -14,7 +16,7 @@ import { useSearchViewModel } from '../search/useSearchViewModel'
 import { MediaViewer } from './MediaViewer'
 import { AlbumExplorerDialog, type ExplorerAction } from './AlbumExplorerDialog'
 import { entryKey, entryTitle, useAlbumExplorer, useExplorerPreferences, type ExplorerSnapshot, type ExplorerColumn, type ExplorerMode } from './useAlbumExplorer'
-import type { AlbumEntry, AlbumExplorerSort } from '@contracts/media-v2'
+import type { AlbumEntry, AlbumExplorerSort, MediaFilter, MediaSummaryDto } from '@contracts/media-v2'
 
 const button = 'rounded-lg border border-[var(--border-line)] px-3 py-2 text-sm disabled:opacity-40'
 const columns: ExplorerColumn[] = ['kind', 'size', 'date', 'duration']
@@ -56,25 +58,26 @@ function ExplorerMenu({ disabled, children }: { disabled: boolean; children: (ru
     </>
 }
 
-export function AlbumExplorer({ mediaId, onClose, onChanged, allowReveal = true, allowConversion = true }: { mediaId: number; onClose: () => void; onChanged: () => void; allowReveal?: boolean; allowConversion?: boolean }) {
+export function AlbumExplorer({ mediaId, initialFilter = {}, onClose, onChanged, allowReveal = true, allowConversion = true }: { mediaId: number; initialFilter?: MediaFilter; onClose: () => void; onChanged: () => void; allowReveal?: boolean; allowConversion?: boolean }) {
     const visibility = useContentVisibility()
-    const [history, setHistory] = useState([{ id: mediaId, key: 0 }]), [index, setIndex] = useState(0)
+    const [history, setHistory] = useState([{ id: mediaId, key: 0, filter: initialFilter }]), [index, setIndex] = useState(0)
     const sequence = useRef(0), snapshots = useRef(new Map<number, ExplorerSnapshot>())
     const visit = history[index]
-    const navigate = (id: number) => { if (id === visit.id) return; setHistory(previous => [...previous.slice(0, index + 1), { id, key: ++sequence.current }]); setIndex(index + 1) }
+    const navigate = (id: number, filter: MediaFilter) => { if (id === visit.id) return; setHistory(previous => [...previous.slice(0, index + 1), { id, key: ++sequence.current, filter }]); setIndex(index + 1) }
     const back = () => { if (index) setIndex(index - 1); else onClose() }
-    return <AlbumExplorerView key={visit.key} visibility={visibility} mediaId={visit.id} initial={snapshots.current.get(visit.key)} remember={snapshot => snapshots.current.set(visit.key, snapshot)}
+    return <AlbumExplorerView key={visit.key} visibility={visibility} mediaId={visit.id} initialFilter={visit.filter} initial={snapshots.current.get(visit.key)} remember={snapshot => snapshots.current.set(visit.key, snapshot)}
         allowReveal={allowReveal} allowConversion={allowConversion} onNavigate={navigate} onBack={back} canForward={index < history.length - 1} onForward={() => setIndex(index + 1)} onClose={onClose} onChanged={onChanged} />
 }
 
-function AlbumExplorerView({ visibility, mediaId, initial, remember, onNavigate, onBack, canForward, onForward, onClose, onChanged, allowReveal, allowConversion }: {
+function AlbumExplorerView({ visibility, mediaId, initialFilter, initial, remember, onNavigate, onBack, canForward, onForward, onClose, onChanged, allowReveal, allowConversion }: {
     allowReveal: boolean; allowConversion: boolean
     visibility: ReturnType<typeof useContentVisibility>
-    mediaId: number; initial?: ExplorerSnapshot; remember: (snapshot: ExplorerSnapshot) => void
-    onNavigate: (id: number) => void; onBack: () => void; canForward: boolean; onForward: () => void; onClose: () => void; onChanged: () => void
+    mediaId: number; initialFilter: MediaFilter; initial?: ExplorerSnapshot; remember: (snapshot: ExplorerSnapshot) => void
+    onNavigate: (id: number, filter: MediaFilter) => void; onBack: () => void; canForward: boolean; onForward: () => void; onClose: () => void; onChanged: () => void
 }) {
     useLanguage()
-    const search = useSearchViewModel(initial?.filter)
+    const search = useSearchViewModel(initial?.filter ?? initialFilter)
+    const navigate = (id: number) => onNavigate(id, search.filter)
     const [preferences, updatePreferences] = useExplorerPreferences(mediaId)
     const [recursive, setRecursive] = useState(initial?.recursive ?? false)
     const reader = useAlbumExplorer({ mediaId, filter: { ...search.filter, showHidden: visibility.showHidden }, recursive, sort: preferences.sort, descending: preferences.descending }, visibility.key, initial?.count)
@@ -83,6 +86,9 @@ function AlbumExplorerView({ visibility, mediaId, initial, remember, onNavigate,
     const [conversion, setConversion] = useState<MoveSelection[] | null>(null)
     const [conversionLoading, setConversionLoading] = useState(false)
     const [conversionError, setConversionError] = useState('')
+    const [tagTargets, setTagTargets] = useState<AlbumEntry[] | null>(null), [metadataBusy, setMetadataBusy] = useState(false), [metadataError, setMetadataError] = useState('')
+    const metadataLock = useRef(false), live = useRef(true)
+    useEffect(() => { live.current = true; return () => { live.current = false } }, [])
     const [action, setAction] = useState<ExplorerAction | null>(null)
     const root = useRef<HTMLDivElement>(null), list = useRef<HTMLDivElement>(null), anchor = useRef<string | null>(null), restore = useRef(initial), previousKey = useRef(reader.key), focused = useRef(initial?.focused)
     const snapshot = useRef<ExplorerSnapshot>({ scrollTop: initial?.scrollTop ?? 0, selected: [], count: 0, filter: search.filter, recursive })
@@ -106,7 +112,52 @@ function AlbumExplorerView({ visibility, mediaId, initial, remember, onNavigate,
     const entries = page?.data ?? [], targets = entries.filter(entry => selected.has(entryKey(entry)))
     const editable = targets.length === 1 && targets[0].kind === 'album' && targets[0].album.isUserAlbum ? targets[0].album : targets.length === 0 && page?.album.isUserAlbum ? page.album : null
     const removableFiles = page?.album.isUserAlbum && targets.length > 0 && targets.every(entry => entry.kind === 'file' && entry.albumId === mediaId)
-    const blocked = reader.loading || reader.loadingMore || !!action || !!viewer || !!conversion || conversionLoading
+    const blocked = reader.loading || reader.loadingMore || !!action || !!viewer || !!conversion || conversionLoading || metadataBusy || !!tagTargets
+    function metadataTargets(): AlbumEntry[] {
+        if (targets.length) return [...targets]
+        const key = (document.activeElement as Element | null)?.closest<HTMLElement>('[data-explorer-key]')?.dataset.explorerKey
+        const entry = entries.find(item => entryKey(item) === key)
+        return entry ? [entry] : []
+    }
+    async function changeMetadata(values: AlbumEntry[], names?: string[]) {
+        if (metadataLock.current || !values.length) return
+        metadataLock.current = true; setMetadataBusy(true); setMetadataError(''); setTagTargets(null)
+        try {
+            const media = new Map<number, MediaSummaryDto>()
+            for (const entry of values) {
+                const id = entry.kind === 'album' ? entry.album.id : entry.file.mediaId
+                if (media.has(id)) continue
+                const result = await getApi().media.get({ mediaId: id, fileLimit: 1, fileOffset: 0 })
+                if (!live.current) return
+                if (!result.ok) throw new Error(translateError(result.error))
+                media.set(id, result.data)
+            }
+            const summaries = [...media.values()], selection = summaries.map(item => ({ mediaId: item.id, revision: item.revision }))
+            const isFavorite = summaries.some(item => !item.isFavorite)
+            const api = getApi().media
+            if (api.bulkEdit) {
+                const result = await api.bulkEdit({ selection, ...(names ? { addTags: names } : { isFavorite }) })
+                if (!live.current) return
+                if (!result.ok) throw new Error(translateError(result.error))
+                if (result.data.updated.length) onChanged()
+                if (result.data.failed.length) throw new Error(result.data.failed.map(item => translateError(item.error)).join('\n'))
+            } else {
+                for (const item of summaries) {
+                    if (!live.current) return
+                    const result = await api.edit({ mediaId: item.id, expectedRevision: item.revision, ...(names ? { tagChange: { addNames: names } } : { isFavorite }) })
+                    if (!result.ok) throw new Error(translateError(result.error))
+                    if (live.current) onChanged()
+                }
+            }
+        } catch (error) { if (live.current) setMetadataError(error instanceof Error ? error.message : translate('conversion.requestFailed')) }
+        finally {
+            metadataLock.current = false
+            if (live.current) {
+                restore.current = { ...snapshot.current, scrollTop: root.current?.scrollTop ?? 0, focused: focused.current }
+                setMetadataBusy(false); reader.refresh()
+            }
+        }
+    }
     async function openConverter() {
         if (blocked) return
         setConversionLoading(true); setConversionError('')
@@ -139,7 +190,7 @@ function AlbumExplorerView({ visibility, mediaId, initial, remember, onNavigate,
     }
     function open(entry: AlbumEntry) {
         if (blocked) return
-        if (entry.kind === 'album') onNavigate(entry.album.id)
+        if (entry.kind === 'album') navigate(entry.album.id)
         else setViewer({ mediaId: entry.albumId, fileId: entry.file.id })
     }
     function remove() {
@@ -148,11 +199,24 @@ function AlbumExplorerView({ visibility, mediaId, initial, remember, onNavigate,
     }
     function keydown(event: KeyboardEvent) {
         if (event.defaultPrevented || event.nativeEvent.isComposing || blocked || (event.target as Element).closest('dialog')) return
+        const target = event.target as Element
+        const command = matchShortcut(event.nativeEvent, 'gallery')?.id
+        const selectionCheckbox = target.closest('input[type="checkbox"][data-gallery-select]')
+        if ((command === 'gallery.favorite' || command === 'gallery.tags') && list.current?.contains(target)
+            && (!isTextInput(target) || selectionCheckbox) && !blockingDialog() && !metadataLock.current) {
+            const values = metadataTargets()
+            if (values.length) {
+                event.preventDefault(); event.stopPropagation()
+                if (command === 'gallery.favorite') void changeMetadata(values)
+                else setTagTargets(values)
+                return
+            }
+        }
         if (event.altKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp'].includes(event.key)) {
             event.preventDefault(); event.stopPropagation()
             if (event.key === 'ArrowLeft') onBack()
             else if (event.key === 'ArrowRight' && canForward) onForward()
-            else if (event.key === 'ArrowUp') { const parent = page?.breadcrumbs[page.breadcrumbs.length - 2]; if (parent) onNavigate(parent.id); else onClose() }
+            else if (event.key === 'ArrowUp') { const parent = page?.breadcrumbs[page.breadcrumbs.length - 2]; if (parent) navigate(parent.id); else onClose() }
             return
         }
         if ((event.target as Element).closest('input,textarea,select,[contenteditable=true]')) return
@@ -182,20 +246,22 @@ function AlbumExplorerView({ visibility, mediaId, initial, remember, onNavigate,
     }
     const preview = (entry: AlbumEntry, large = false) => entry.kind === 'album' ? <Folder aria-hidden="true" className={large ? 'mx-auto h-24 w-24 text-amber-400' : 'size-5 shrink-0 text-amber-400'} /> : <MediaPreview path={entry.file.thumbnailPath ?? entry.file.previewPath ?? (entry.file.kind === 'image' ? entry.file.filepath : null)} title={entryTitle(entry)} className={large ? 'aspect-video w-full rounded object-contain' : 'size-8 shrink-0 rounded object-cover'} />
     return <section aria-label={translate('explorer.title')} onKeyDown={keydown} className="flex h-full min-h-0 flex-col">
+        {tagTargets && <GalleryBulkDialog count={new Set(tagTargets.map(entry => entry.kind === 'album' ? entry.album.id : entry.file.mediaId)).size} remove={false} onClose={() => setTagTargets(null)} onApply={names => void changeMetadata(tagTargets, names)} />}
+        {metadataError && <p role="alert" className="text-sm text-red-500">{metadataError}</p>}
         {conversion && <BatchConvertPanel selection={conversion} allowReveal={allowReveal} onClose={() => setConversion(null)} onChanged={() => { reader.refresh(); onChanged() }} />}
         {conversionError && <p role="alert">{conversionError}</p>}
         {viewer && <MediaViewer {...viewer} onClose={closeViewer} />}
         {action && page && <AlbumExplorerDialog action={action} current={page.album} onClose={() => setAction(null)} onSaved={(album, deleted) => {
             setAction(null); setSelected(new Set()); onChanged()
-            if (deleted && album.id === mediaId) { const parent = page.breadcrumbs[page.breadcrumbs.length - 2]; if (parent) onNavigate(parent.id); else onClose() }
+            if (deleted && album.id === mediaId) { const parent = page.breadcrumbs[page.breadcrumbs.length - 2]; if (parent) navigate(parent.id); else onClose() }
             else reader.refresh()
         }} />}
         <header className="shrink-0 border-b border-[var(--border-line)] px-3 py-2">
             <div className="flex items-center gap-2">
                 <button type="button" className={button} aria-label={translate('explorer.back')} disabled={blocked} onClick={onBack}><ArrowLeft className="size-4" /></button>
                 <button type="button" className={button} aria-label={translate('explorer.forward')} disabled={blocked || !canForward} onClick={onForward}><ArrowRight className="size-4" /></button>
-                <button type="button" className={button} aria-label={translate('explorer.up')} disabled={blocked} onClick={() => { const parent = page?.breadcrumbs[page.breadcrumbs.length - 2]; if (parent) onNavigate(parent.id); else onClose() }}><ArrowUp className="size-4" /></button>
-                <nav aria-label={translate('explorer.path')} className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto whitespace-nowrap text-sm"><button type="button" disabled={blocked} className="shrink-0 underline" onClick={onClose}>{translate('navigation.gallery')}</button>{page?.breadcrumbs.map((item, index) => <span key={item.id} className="inline-flex shrink-0 items-center gap-2"><span aria-hidden="true">/</span><button type="button" className="max-w-56 truncate" title={item.title} aria-current={index === page.breadcrumbs.length - 1 ? 'page' : undefined} disabled={blocked || item.id === mediaId} onClick={() => onNavigate(item.id)}>{item.title}</button></span>)}</nav>
+                <button type="button" className={button} aria-label={translate('explorer.up')} disabled={blocked} onClick={() => { const parent = page?.breadcrumbs[page.breadcrumbs.length - 2]; if (parent) navigate(parent.id); else onClose() }}><ArrowUp className="size-4" /></button>
+                <nav aria-label={translate('explorer.path')} className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto whitespace-nowrap text-sm"><button type="button" disabled={blocked} className="shrink-0 underline" onClick={onClose}>{translate('navigation.gallery')}</button>{page?.breadcrumbs.map((item, index) => <span key={item.id} className="inline-flex shrink-0 items-center gap-2"><span aria-hidden="true">/</span><button type="button" className="max-w-56 truncate" title={item.title} aria-current={index === page.breadcrumbs.length - 1 ? 'page' : undefined} disabled={blocked || item.id === mediaId} onClick={() => navigate(item.id)}>{item.title}</button></span>)}</nav>
                 <button type="button" className={button} aria-label={translate('common.refresh')} disabled={blocked} onClick={reader.refresh}><RefreshCw className="size-4" /></button>
                 {allowConversion && <button type="button" className={button} disabled={blocked} onClick={() => void openConverter()}>{translate('conversion.title')}</button>}
                 <ExplorerMenu disabled={!!action || !!viewer}>{run => <div className="divide-y divide-[var(--border-line)]">
@@ -238,12 +304,12 @@ function AlbumExplorerView({ visibility, mediaId, initial, remember, onNavigate,
                     {preferences.mode === 'details' ? <table className="w-full text-left text-sm"><thead><tr><th className="p-2">{translate('explorer.selection')}</th>{(['name', ...preferences.columns] as const).map(column => <th key={column} className="p-2" aria-sort={preferences.sort === column ? preferences.descending ? 'descending' : 'ascending' : undefined}><button type="button" disabled={blocked} onClick={() => updatePreferences({ sort: column, descending: preferences.sort === column ? !preferences.descending : false })}>{translate('explorer.' + column)}</button></th>)}</tr></thead><tbody>{entries.map(entry => {
                         const key = entryKey(entry)
                         return <tr key={key} data-explorer-key={key} tabIndex={0} aria-selected={selected.has(key)} onFocus={() => { focused.current = key }} onClick={event => !blocked && select(entry, event)} onDoubleClick={event => { if (!(event.target as Element).closest('input,label')) open(entry) }} className="border-t border-[var(--border-line)] aria-selected:bg-[var(--bg-active)]">
-                            <td className="p-2"><input type="checkbox" aria-label={translate('explorer.select', { name: entryTitle(entry) })} checked={selected.has(key)} disabled={blocked} onClick={event => event.stopPropagation()} onChange={() => select(entry, { ctrlKey: true, metaKey: false, shiftKey: false })} /></td>
+                            <td className="p-2"><input type="checkbox" data-gallery-select aria-label={translate('explorer.select', { name: entryTitle(entry) })} checked={selected.has(key)} disabled={blocked} onClick={event => event.stopPropagation()} onChange={() => select(entry, { ctrlKey: true, metaKey: false, shiftKey: false })} /></td>
                             <td className="p-2"><button type="button" className="flex items-center gap-2 text-left" disabled={blocked} onClick={event => { if (!event.detail) open(entry) }}>{preview(entry)}<span className="break-all">{entryTitle(entry)}</span></button></td>{preferences.columns.map(column => <td key={column} className="whitespace-nowrap p-2">{cell(entry, column)}</td>)}
                         </tr>
                     })}</tbody></table> : <div role="listbox" aria-label={translate('explorer.contents')} aria-multiselectable="true" className={preferences.mode === 'icons' ? 'grid items-start gap-3' : 'space-y-1'} style={preferences.mode === 'icons' ? { gridTemplateColumns: `repeat(auto-fill,minmax(min(${preferences.iconSize}px,100%),1fr))` } : undefined}>
                         {entries.map(entry => { const key = entryKey(entry); return <div key={key} role="option" data-explorer-key={key} tabIndex={0} aria-selected={selected.has(key)} onFocus={() => { focused.current = key }} onClick={event => !blocked && select(entry, event)} onDoubleClick={event => { if (!(event.target as Element).closest('input,label')) open(entry) }} className={'relative rounded-lg border border-[var(--border-line)] p-2 aria-selected:border-[var(--color-primary)] aria-selected:bg-[var(--bg-active)] ' + (preferences.mode === 'list' ? 'flex items-center gap-3' : 'space-y-2')}>
-                            <input type="checkbox" className={preferences.mode === 'icons' ? 'absolute left-2 top-2 z-10' : ''} aria-label={translate('explorer.select', { name: entryTitle(entry) })} checked={selected.has(key)} disabled={blocked} onClick={event => event.stopPropagation()} onChange={() => select(entry, { ctrlKey: true, metaKey: false, shiftKey: false })} />
+                            <input type="checkbox" data-gallery-select className={preferences.mode === 'icons' ? 'absolute left-2 top-2 z-10' : ''} aria-label={translate('explorer.select', { name: entryTitle(entry) })} checked={selected.has(key)} disabled={blocked} onClick={event => event.stopPropagation()} onChange={() => select(entry, { ctrlKey: true, metaKey: false, shiftKey: false })} />
                             {preview(entry, preferences.mode === 'icons')}<span className="block min-w-0 break-all text-sm">{entryTitle(entry)}</span>
                         </div> })}
                     </div>}
