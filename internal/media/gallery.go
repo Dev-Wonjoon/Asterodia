@@ -50,6 +50,16 @@ func listGallery(ctx context.Context, q queryer, req ListRequest, where string, 
 	// File pins occupy one global slot, even if multiple expanded albums refer
 	// to that file. Album-only views keep their original album contents.
 	pinFiles := req.GalleryView != "albums"
+	searchCTE, searchWhere := "", ""
+	expandedSlots, emptyExpansion := "max(1,remainingFiles)", "WHEN remainingFiles=0 THEN 0 "
+	params := []any{}
+	if req.Filter.Keyword != "" {
+		searchCTE = "gallerySearch(keyword) AS (VALUES(?)), "
+		searchWhere = " AND " + galleryFileKeywordSQL("f.id", "(SELECT keyword FROM gallerySearch)")
+		params = append(params, req.Filter.Keyword)
+		// An expanded album with no matching files contributes no empty slot.
+		expandedSlots, emptyExpansion = "remainingFiles", ""
+	}
 	unpinnedWhere, pinEnabled := "", "0"
 	if pinFiles {
 		unpinnedWhere = " AND NOT EXISTS(SELECT 1 FROM gallery_pin p WHERE p.file_id=f.id)"
@@ -59,6 +69,14 @@ func listGallery(ctx context.Context, q queryer, req ListRequest, where string, 
 	if hideFiles {
 		visibleWhere = " AND (EXISTS(SELECT 1 FROM gallery_pin WHERE media_id=m.id) OR NOT EXISTS(SELECT 1 FROM user_album_file a WHERE a.file_id=f.id AND NOT EXISTS(SELECT 1 FROM instagram_profile_album WHERE media_id=a.album_id)))"
 	}
+	availableFiles := "0"
+	if req.Filter.Keyword != "" {
+		// Keep album visibility and automatic collection expansion independent
+		// of how many of its individual filenames match the current search.
+		availableFiles = `((SELECT count(*) FROM media_file f WHERE f.media_id=m.id` + visibleWhere + unpinnedWhere + `)+
+ (SELECT count(*) FROM user_album_file a JOIN media_file f ON f.id=a.file_id WHERE a.album_id=m.id AND EXISTS(SELECT 1 FROM instagram_profile_album WHERE media_id=m.id)` + visibleWhere + unpinnedWhere + `))`
+	}
+	unpinnedWhere += searchWhere
 	viewWhere, forceFiles := "1=1", "0"
 	switch req.GalleryView {
 	case "albums":
@@ -67,22 +85,30 @@ func listGallery(ctx context.Context, q queryer, req ListRequest, where string, 
 		viewWhere, forceFiles = "(userAlbum=0 OR profileAlbum=1) AND visibleFiles>0", "1"
 	}
 	if pinFiles {
-		viewWhere += " AND (userAlbum=1 OR hasChildren=1 OR totalFiles=0 OR visibleFiles>0 OR pinnedAt IS NOT NULL)"
+		visibleAlbum := "userAlbum=1 OR hasChildren=1 OR totalFiles=0 OR visibleFiles>0 OR pinnedAt IS NOT NULL"
+		if req.Filter.Keyword != "" && req.GalleryView != "files" {
+			visibleAlbum += " OR requestedExpanded=0 AND availableFiles>0"
+		}
+		viewWhere += " AND (" + visibleAlbum + ")"
 	}
 	// Legacy inline views render a partially collected source as its remaining
 	// file cards. Explorer entry views keep the source grouped until the user
 	// explicitly expands it or selects the file-only view.
 	automaticExpansion := "hasChildren=0 AND visibleFiles<totalFiles AND pinnedAt IS NULL"
+	if req.Filter.Keyword != "" {
+		automaticExpansion = "hasChildren=0 AND availableFiles<totalFiles AND pinnedAt IS NULL"
+	}
 	if req.AlbumCards {
 		automaticExpansion = "0"
 	}
 	forced := "(userAlbum=0 OR (profileAlbum=1 AND " + forceFiles + ")) AND visibleFiles>0 AND (" + forceFiles + " OR (" + automaticExpansion + "))"
-	cte := fmt.Sprintf(`WITH candidates AS MATERIALIZED (
+	cte := fmt.Sprintf(`WITH %scandidates AS MATERIALIZED (
         SELECT m.id,m.created_at,(SELECT created_at FROM gallery_pin WHERE media_id=m.id) AS pinnedAt,
           EXISTS(SELECT 1 FROM user_album WHERE media_id=m.id) AS userAlbum,
           EXISTS(SELECT 1 FROM instagram_profile_album WHERE media_id=m.id) AS profileAlbum,
           EXISTS(SELECT 1 FROM album_parent WHERE parent_id=m.id) AS hasChildren,
           m.id IN (SELECT value FROM json_each(?)) AS requestedExpanded,
+          %s AS availableFiles,
           ((SELECT count(*) FROM media_file WHERE media_id=m.id)+(SELECT count(*) FROM user_album_file WHERE album_id=m.id)) AS totalFiles,
           ((SELECT count(*) FROM media_file f WHERE f.media_id=m.id%s%s)+
            (SELECT count(*) FROM user_album_file a JOIN media_file f ON f.id=a.file_id WHERE a.album_id=m.id AND EXISTS(SELECT 1 FROM instagram_profile_album WHERE media_id=m.id)%s%s)) AS visibleFiles,
@@ -96,8 +122,8 @@ func listGallery(ctx context.Context, q queryer, req ListRequest, where string, 
         FROM gallery_pin p JOIN media_file f ON f.id=p.file_id WHERE %s
     ), albums AS (
         SELECT id,created_at,userAlbum,pinnedAt,0 AS fileId,
-          CASE WHEN %s THEN visibleFiles WHEN requestedExpanded THEN max(1,remainingFiles) ELSE 1 END AS slots,
-          CASE WHEN remainingFiles=0 THEN 0 WHEN %s THEN 1 ELSE requestedExpanded END AS expanded,
+          CASE WHEN %s THEN visibleFiles WHEN requestedExpanded THEN %s ELSE 1 END AS slots,
+          CASE %sWHEN %s THEN 1 ELSE requestedExpanded END AS expanded,
           CASE WHEN %s THEN 0 ELSE 1 END AS canCollapse
         FROM candidates WHERE %s
         UNION ALL
@@ -106,8 +132,8 @@ func listGallery(ctx context.Context, q queryer, req ListRequest, where string, 
     ), positioned AS (
         SELECT id,fileId,slots,userAlbum,expanded,canCollapse,pinnedAt IS NOT NULL AS pinned,coalesce(sum(slots) OVER (ORDER BY pinnedAt IS NOT NULL DESC,pinnedAt DESC,created_at DESC,id DESC,fileId DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS first
         FROM albums
-    ) `, visibleWhere, unpinnedWhere, visibleWhere, unpinnedWhere, unpinnedWhere, unpinnedWhere, where, pinEnabled, forced, forced, forced, viewWhere)
-	params := append([]any{string(raw)}, args...)
+    ) `, searchCTE, availableFiles, visibleWhere, unpinnedWhere, visibleWhere, unpinnedWhere, unpinnedWhere, unpinnedWhere, where, pinEnabled+searchWhere, forced, expandedSlots, emptyExpansion, forced, forced, viewWhere)
+	params = append(append(params, string(raw)), args...)
 	if req.Sort != "" {
 		return listSortedGallery(ctx, q, req, cte, params, limit)
 	}
@@ -174,7 +200,7 @@ func listGallery(ctx context.Context, q queryer, req ListRequest, where string, 
 		first, slots := int(slice["first"].(int64)), int(slice["slots"].(int64))
 		start, end := max(0, offset-first), min(slots, offset+limit-first)
 		var files []Object
-		files, err = galleryFiles(ctx, q, id, end-start, start, hideFiles && (slice["userAlbum"] == int64(0) || (album["isProfileAlbum"] == true && req.GalleryView == "files")) && album["isPinned"] != true, pinFiles, slice["fileId"].(int64))
+		files, err = galleryFiles(ctx, q, id, end-start, start, hideFiles && (slice["userAlbum"] == int64(0) || (album["isProfileAlbum"] == true && req.GalleryView == "files")) && album["isPinned"] != true, pinFiles, slice["fileId"].(int64), req.Filter.Keyword)
 		if err != nil {
 			return failure(err)
 		}
@@ -206,8 +232,8 @@ func listGallery(ctx context.Context, q queryer, req ListRequest, where string, 
 
 // Read only the requested slice. Count each returned file's original offset
 // without loading every file into Go, preserving viewer/detail navigation.
-func galleryFiles(ctx context.Context, q queryer, id int64, limit, offset int, hideFiles, excludePins bool, pinnedFileID int64) ([]Object, error) {
-	if pinnedFileID == 0 && !hideFiles {
+func galleryFiles(ctx context.Context, q queryer, id int64, limit, offset int, hideFiles, excludePins bool, pinnedFileID int64, keyword string) ([]Object, error) {
+	if keyword == "" && pinnedFileID == 0 && !hideFiles {
 		var hasPins bool
 		if excludePins {
 			if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM gallery_pin WHERE file_id IN (SELECT id FROM media_file WHERE media_id=? UNION ALL SELECT file_id FROM user_album_file WHERE album_id=?))", id, id).Scan(&hasPins); err != nil {
@@ -230,6 +256,10 @@ func galleryFiles(ctx context.Context, q queryer, id int64, limit, offset int, h
 		if excludePins {
 			where += " AND NOT EXISTS(SELECT 1 FROM gallery_pin p WHERE p.file_id=media_file.id)"
 		}
+	}
+	if keyword != "" {
+		where += " AND " + galleryFileKeywordSQL("media_file.id", "?")
+		args = append(args, keyword, keyword)
 	}
 	args = append(args, id, limit, offset)
 	query := `SELECT visible.*,

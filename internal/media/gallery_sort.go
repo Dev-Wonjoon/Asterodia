@@ -46,6 +46,10 @@ func listSortedGallery(ctx context.Context, q queryer, req ListRequest, cte stri
 	if req.ShowAlbumFiles != nil && !*req.ShowAlbumFiles {
 		visible += ` AND (a.userAlbum=1 AND NOT (EXISTS(SELECT 1 FROM instagram_profile_album WHERE media_id=a.id) AND '` + req.GalleryView + `'='files') OR a.pinnedAt IS NOT NULL OR NOT EXISTS(SELECT 1 FROM user_album_file u WHERE u.file_id=f.id AND NOT EXISTS(SELECT 1 FROM instagram_profile_album WHERE media_id=u.album_id)))`
 	}
+	searchWhere := ""
+	if req.Filter.Keyword != "" {
+		searchWhere = " AND " + galleryFileKeywordSQL("f.id", "(SELECT keyword FROM gallerySearch)")
+	}
 	cte += fmt.Sprintf(`, entries AS (
   SELECT a.id,0 AS fileId,0 AS albumPosition,a.pinnedAt,a.canCollapse,
    %s AS title,m.created_at AS registered,%s AS fileCreated,%s AS platform,%s AS tag
@@ -54,8 +58,8 @@ func listSortedGallery(ctx context.Context, q queryer, req ListRequest, cte stri
   SELECT a.id,f.id,l.position,a.pinnedAt,a.canCollapse,
    coalesce(nullif(f.title,''),nullif(f.relative_path,''),f.file_key),f.created_at,(SELECT birth_ms FROM file_metadata WHERE file_id=f.id),%s,%s
   FROM albums a JOIN media m ON m.id=a.id JOIN gallery_file_membership l ON l.album_id=a.id JOIN media_file f ON f.id=l.file_id
-  WHERE a.expanded=1 AND (a.fileId=f.id OR a.fileId=0 AND (%s))
- ) `, albumTitleSQL, albumBirthSQL, albumPlatformSQL, albumTagSQL, albumPlatformSQL, albumTagSQL, visible)
+  WHERE a.expanded=1 AND (a.fileId=f.id OR a.fileId=0 AND (%s))%s
+ ) `, albumTitleSQL, albumBirthSQL, albumPlatformSQL, albumTagSQL, albumPlatformSQL, albumTagSQL, visible, searchWhere)
 	key := map[string]string{"name": "title COLLATE NOCASE", "registered": "registered", "fileCreated": "fileCreated", "platform": "platform COLLATE NOCASE", "tag": "tag COLLATE NOCASE"}[req.Sort]
 	order := "pinnedAt IS NOT NULL DESC,pinnedAt DESC,(" + key + ") IS NULL," + key + galleryDirection(req) + ",id DESC,fileId DESC"
 	var total int64

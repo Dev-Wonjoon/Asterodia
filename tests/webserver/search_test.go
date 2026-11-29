@@ -2,6 +2,7 @@ package webserver_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
@@ -9,6 +10,56 @@ import (
 
 	"github.com/Dev-Wonjoon/Asterodia/internal/media"
 )
+
+func TestExpandedSearchHTTPFiltersEachFileBeforePagination(t *testing.T) {
+	f := newFixture(t)
+	owner, first, _ := f.seed(t, "mixed local videos", "video", ".mp4")
+	_, matching, _ := f.seed(t, "fixture source", "video", ".mp4")
+	_, other, _ := f.seed(t, "fixture source", "video", ".mp4")
+	_, last, _ := f.seed(t, "fixture source", "video", ".mp4")
+	for _, item := range []struct {
+		id       int64
+		title    string
+		position int
+	}{
+		{first, "다른 영상", 0}, {matching, "사과 첫 영상", 1}, {other, "다른 가수 영상", 2}, {last, "사과 둘째 영상", 3},
+	} {
+		if _, err := f.db.Exec("UPDATE media_file SET media_id=?,title=?,position=?,file_key=? WHERE id=?", owner, item.title, item.position, fmt.Sprintf("search:%d", item.id), item.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status(t, f.server.Start())
+	seen := map[int64]bool{}
+	for offset := 0; offset < 2; offset++ {
+		endpoint := fmt.Sprintf("/api/library?q=%s&gallery=1&albumCards=1&expanded=%d&sort=name&limit=1&offset=%d", url.QueryEscape("사과"), owner, offset)
+		code, _, body := f.request(t, "GET", endpoint, nil)
+		var page struct {
+			Total   int  `json:"total"`
+			HasNext bool `json:"hasNextPage"`
+			Data    []struct {
+				File struct {
+					ID    int64  `json:"id"`
+					Title string `json:"title"`
+				} `json:"galleryFile"`
+				Offset int `json:"galleryFileOffset"`
+			} `json:"data"`
+		}
+		if code != 200 || json.Unmarshal(body, &page) != nil || page.Total != 2 || len(page.Data) != 1 || page.HasNext != (offset == 0) {
+			t.Fatal(code, string(body))
+		}
+		row := page.Data[0]
+		if (row.File.ID != matching && row.File.ID != last) || !strings.Contains(row.File.Title, "사과") || seen[row.File.ID] {
+			t.Fatal("unrelated or duplicate file in expanded HTTP search", string(body))
+		}
+		if row.Offset != map[int64]int{matching: 1, last: 3}[row.File.ID] {
+			t.Fatal("filtered position replaced original viewer position", string(body))
+		}
+		if strings.Contains(string(body), "filepath") {
+			t.Fatal("private source path exposed", string(body))
+		}
+		seen[row.File.ID] = true
+	}
+}
 
 func TestSearchSuggestionsHTTP(t *testing.T) {
 	f := newFixture(t)

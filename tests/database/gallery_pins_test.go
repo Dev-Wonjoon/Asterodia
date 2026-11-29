@@ -117,8 +117,14 @@ func TestPinnedFileAppearsOnceOutsideCollapsedAndExpandedAlbums(t *testing.T) {
 	}
 	filtered := read(media.ListRequest{Filter: media.Filter{Keyword: "first collection"}})
 	row := filtered["data"].([]media.Object)[0]
-	if row["id"] != a || row["galleryFileOffset"] != 0 {
-		t.Fatal("filtered album pin lost its context", filtered)
+	if row["id"] != a || row["galleryFile"] != nil || filtered["total"] != int64(1) {
+		t.Fatal("album title search included an unrelated pinned file", filtered)
+	}
+	for _, sort := range []string{"", "name"} {
+		empty := read(media.ListRequest{Filter: media.Filter{Keyword: "first collection"}, ExpandedMediaIDs: []int64{a}, Sort: sort})
+		if empty["total"] != int64(0) || len(empty["data"].([]media.Object)) != 0 || empty["hasNextPage"] != false {
+			t.Fatal("expanded album with no matching files retained an empty page slot", empty)
+		}
 	}
 	files := read(media.ListRequest{GalleryView: "files"})
 	if files["data"].([]media.Object)[0]["galleryFile"].(media.Object)["id"] != int64(2) {
