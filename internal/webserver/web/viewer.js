@@ -318,6 +318,13 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
     }
     const cancel = event => { if (picker) return; if (expanded) { event.preventDefault(); toggleExpanded(); } };
     const pointermove = () => { if (expanded) resource()?.player?.wakeControls(false); };
+    const wheel = event => {
+        if (event.defaultPrevented || !event.ctrlKey || event.altKey || !event.deltaY || blockingDialog(doc) !== dialog || isTextInput(event.target)) return;
+        const pane = panes.find(pane => pane.body.contains(event.target));
+        if (!pane?.viewport) return;
+        event.preventDefault(); event.stopPropagation();
+        zoom(pane, event.deltaY < 0 ? 1 : -1);
+    };
     const keydown = event => {
         if (event.defaultPrevented || isComposing(event) || !dialog.contains(event.target) || blockingDialog(doc) !== dialog || isTextInput(event.target)) return;
         if (expanded && event.key === 'Tab') resource()?.player?.wakeControls(true);
@@ -337,12 +344,14 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
         if (mediaKey.id === 'player.fullscreen') toggleExpanded(); else r.player.keyboardAction(mediaKey.id);
     };
     doc.addEventListener('keydown', keydown, true); dialog.addEventListener('cancel', cancel); dialog.addEventListener('pointermove', pointermove);
+    dialog.addEventListener('wheel', wheel, { passive: false });
     const stopLanguage = localizeWidget(dialog);
     function destroy() {
         if (destroyed) return; destroyed = true; picker?.destroy(); stopLanguage();
         if (group) { group.dead = true; group.serial++; stop(group); }
         for (const pane of panes) disposePane(pane);
         doc.removeEventListener('keydown', keydown, true); dialog.removeEventListener('cancel', cancel); dialog.removeEventListener('pointermove', pointermove); dialog.removeEventListener('close', closed);
+        dialog.removeEventListener('wheel', wheel);
         fullscreenController.destroy();
         dialog.remove(); doc.body.style.overflow = oldOverflow;
         if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });

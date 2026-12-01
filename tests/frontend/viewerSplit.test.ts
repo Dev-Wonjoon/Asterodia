@@ -18,6 +18,14 @@ function key(value: string, options: KeyboardEventInit = {}) {
 }
 function select(index: number) { surface(index).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1 })); expect(document.activeElement).toBe(surface(index)) }
 function scale(index = 0) { return panes()[index].querySelector('.sbv-scale')!.textContent }
+function wheelEvent(options: WheelEventInit = {}) {
+    // happy-dom's WheelEvent omits the inherited mouse modifier keys.
+    return Object.assign(new MouseEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, ...options }), { deltaY: options.deltaY ?? -100 })
+}
+function wheel(target: Element, options: WheelEventInit = {}) {
+    const event = wheelEvent(options)
+    target.dispatchEvent(event); return event
+}
 beforeEach(() => {
     playing = new WeakSet(); localStorage.clear(); resetShortcuts(); setLanguage('ko')
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function () { playing.add(this); this.dispatchEvent(new Event('play')); return Promise.resolve() })
@@ -61,6 +69,60 @@ it('zooms from the actual focused close button, keeps focus for repeated navigat
     key('ArrowRight'); await flush(); expect(viewer!.currentFile?.id).toBe(2); expect(document.activeElement).toBe(surface())
     key('ArrowRight'); await flush(); expect(viewer!.currentFile?.id).toBe(3); expect(document.activeElement).toBe(surface())
     key('ArrowLeft'); await flush(); expect(viewer!.currentFile?.id).toBe(2)
+})
+
+it.each([1, 2])('zooms image/video %s with Ctrl+wheel in normal and fullscreen views and clamps both ends', async startId => {
+    const enter = vi.fn().mockResolvedValue(true), exit = vi.fn().mockResolvedValue(undefined)
+    setup(startId, { windowFullscreen: { enter, exit } }); await flush()
+    const target = surface().querySelector('img,video')!
+    expect(wheel(target).defaultPrevented).toBe(true); expect(scale()).toBe('125%')
+    expect(document.activeElement).toBe(surface())
+    key('f'); await flush(); expect(enter).toHaveBeenCalledOnce()
+    expect(viewer!.dialog.classList.contains('sbv-expanded')).toBe(true)
+    wheel(target); expect(scale()).toBe('150%')
+    for (let i = 0; i < 20; i++) wheel(target)
+    expect(scale()).toBe('800%')
+    for (let i = 0; i < 20; i++) wheel(target, { deltaY: 100 })
+    expect(scale()).toBe('100%')
+    viewer!.dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+    expect(viewer!.dialog.classList.contains('sbv-expanded')).toBe(false)
+    expect(scale()).toBe('100%')
+})
+
+it('targets the hovered pane with Ctrl+wheel, including independently zoomed linked panes', async () => {
+    setup(); await flush(); click(button('2분할')); await flush()
+    expect(wheel(surface(1)).defaultPrevented).toBe(false)
+    await choose(1, 2); select(0)
+    wheel(surface(1).querySelector('video')!)
+    expect(scale(0)).toBe('100%'); expect(scale(1)).toBe('125%')
+    expect(document.activeElement).toBe(surface(1)); expect(panes()[1].getAttribute('aria-current')).toBe('true')
+    click(button('같은 미디어')); await flush()
+    wheel(surface(0).querySelector('canvas')!)
+    expect(scale(0)).toBe('150%'); expect(scale(1)).toBe('125%')
+    wheel(surface(1), { deltaY: 100 })
+    expect(scale(0)).toBe('150%'); expect(scale(1)).toBe('100%')
+})
+
+it('ignores ordinary wheel events, inputs, overlays and events after viewer cleanup', async () => {
+    setup(); await flush()
+    for (const options of [{ ctrlKey: false }, { deltaY: 0 }, { altKey: true }]) {
+        expect(wheel(surface(), options).defaultPrevented).toBe(false)
+    }
+    expect(wheel(button('닫기 · Esc')).defaultPrevented).toBe(false)
+    const input = document.createElement('input'); surface().append(input)
+    expect(wheel(input).defaultPrevented).toBe(false)
+    const handled = wheelEvent()
+    handled.preventDefault(); surface().dispatchEvent(handled)
+    const modal = document.createElement('dialog'); document.body.append(modal); modal.showModal()
+    expect(wheel(surface()).defaultPrevented).toBe(false); modal.remove()
+    click(button('미디어 선택/교체')); await flush()
+    expect(wheel(surface()).defaultPrevented).toBe(false)
+    document.querySelector<HTMLDialogElement>('.sbv-picker')!.close(); await flush()
+    expect(scale()).toBe('100%')
+    const oldSurface = surface(), dialog = viewer!.dialog
+    viewer!.destroy(); viewer = undefined
+    dialog.append(oldSurface)
+    expect(wheel(oldSurface).defaultPrevented).toBe(false)
 })
 
 it('keeps newly added panes empty across layout changes and targets only the selected queue and zoom', async () => {

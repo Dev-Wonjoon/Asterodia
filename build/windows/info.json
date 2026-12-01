@@ -1,12 +1,12 @@
 {
 	"fixed": {
-		"file_version": "2.3.8.1",
-		"product_version": "2.3.8.1"
+		"file_version": "2.3.8.2",
+		"product_version": "2.3.8.2"
 	},
 	"info": {
 		"0000": {
-			"FileVersion": "2.3.8a",
-			"ProductVersion": "2.3.8a",
+			"FileVersion": "2.3.8b",
+			"ProductVersion": "2.3.8b",
 			"CompanyName": "Dev-Wonjoon",
 			"FileDescription": "Asterodia",
 			"LegalCopyright": "(c) 2025, My Company",
