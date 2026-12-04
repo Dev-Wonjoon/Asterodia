@@ -11,7 +11,13 @@ import (
 
 func testDirectory(t *testing.T) string {
 	t.Helper()
-	directory := filepath.Join(t.TempDir(), ".test-data", "performance", "capture-test")
+	// Windows runners may expose TEMP through an 8.3 alias. Use its real
+	// path so the fixture satisfies the same no-redirection rule as the launcher.
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(base, ".test-data", "performance", "capture-test")
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		t.Fatal(err)
 	}

@@ -28,7 +28,12 @@ func TestTaggedBuildConnectsOnlyTheIsolatedLauncherSession(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows WebView2 adapter")
 	}
-	directory := filepath.Join(t.TempDir(), ".test-data", "performance", "capture-adapter")
+	// Match the launcher's canonical path even when Windows TEMP uses an 8.3 alias.
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(base, ".test-data", "performance", "capture-adapter")
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		t.Fatal(err)
 	}
