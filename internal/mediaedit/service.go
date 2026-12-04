@@ -22,33 +22,36 @@ var errGIFFrameTiming = errors.New("GIF로 유지할 수 없는 프레임 간격
 const maxEditSessions = 20
 
 type Service struct {
-	UpdateGate   *api.UpdateGate
-	store        Store
-	cache        string
-	output       func() string
-	editor       engine.VideoEditor
-	changed      func(int64)
-	mu           sync.Mutex
-	activeID     string
-	activeCancel context.CancelFunc
-	closed       bool
-	halted       bool
-	wake         chan struct{}
-	done         chan struct{}
-	stop         context.CancelFunc
-	usageMu      sync.Mutex
-	usage        map[string]*usageTracker
-	activePage   bool
-	timelineMu   sync.Mutex
-	timelines    map[string]engine.GIFTimeline
-	overviewCtx  context.Context
-	overviewWG   sync.WaitGroup
-	overviewSlot chan struct{}
-	overviews    map[string]*overviewCache
+	UpdateGate      *api.UpdateGate
+	store           Store
+	cache           string
+	output          func() string
+	editor          engine.VideoEditor
+	changed         func(int64)
+	mu              sync.Mutex
+	activeID        string
+	activeCancel    context.CancelFunc
+	closed          bool
+	halted          bool
+	wake            chan struct{}
+	done            chan struct{}
+	stop            context.CancelFunc
+	usageMu         sync.Mutex
+	usage           map[string]*usageTracker
+	activePage      bool
+	pageFocusID     string
+	pageFocusOffset int
+	prefetchPages   map[string]int
+	timelineMu      sync.Mutex
+	timelines       map[string]engine.GIFTimeline
+	overviewCtx     context.Context
+	overviewWG      sync.WaitGroup
+	overviewSlot    chan struct{}
+	overviews       map[string]*overviewCache
 }
 
 func NewService(db *sql.DB, cache string, editor engine.VideoEditor, output func() string, changed func(int64)) *Service {
-	return &Service{store: Store{db}, cache: cache, editor: editor, output: output, changed: changed, wake: make(chan struct{}, 1), overviewSlot: make(chan struct{}, 1), overviews: make(map[string]*overviewCache), timelines: make(map[string]engine.GIFTimeline)}
+	return &Service{store: Store{db}, cache: cache, editor: editor, output: output, changed: changed, wake: make(chan struct{}, 1), overviewSlot: make(chan struct{}, 1), overviews: make(map[string]*overviewCache), timelines: make(map[string]engine.GIFTimeline), prefetchPages: make(map[string]int)}
 }
 func validID(id string) bool {
 	parsed, e := uuid.Parse(id)
@@ -80,6 +83,7 @@ func (s *Service) Prepare(ctx context.Context, req PrepareRequest) api.Result {
 	req.NativeGIF = false
 	req.NativeWebP = false
 	req.NativeVideo = false
+	req.FramePageSize = framePageSize
 	if req.QuickVideo && (!req.FullSource || req.OriginalFrames) || req.OriginalFrames && req.Kind == "trim" {
 		return invalid("영상 편집 방식을 확인하세요")
 	}
@@ -102,6 +106,7 @@ func (s *Service) Prepare(ctx context.Context, req PrepareRequest) api.Result {
 	}
 	if existing, e := s.store.session(ctx, req.RequestID); e == nil {
 		compared := req
+		compared.FramePageSize = existing.Options.FramePageSize
 		if existing.RenderVersion >= 2 {
 			compared.Width = 0
 			if compared.OriginalFrames {

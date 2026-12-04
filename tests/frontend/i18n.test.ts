@@ -231,10 +231,40 @@ it('updates an open editor while keeping controls, user titles, and edited value
     expect(document.body.textContent).not.toContain('() =>')
     expect(document.querySelector('.sbe-trim-range')!.getAttribute('aria-label')).toBe('Original range selection')
     expect([...document.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(['Edit', 'Drafts', 'Export jobs'])
-    expect(document.querySelector('.sbe-sample-controls button')!.textContent).toBe('Create preview')
+    expect(document.querySelector('.sbe-sample-controls button')!.textContent).toBe('Check export quality · up to 2s')
     setLanguage('ko')
     expect(input.isConnected).toBe(true)
     expect(document.body.textContent).toContain('시작 시간(초)')
+})
+
+it('translates export settings without rebuilding the modal, player, or selected quality', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ clearRect() {}, drawImage() {}, beginPath() {}, rect() {}, fill() {}, strokeRect() {}, fillRect() {} } as unknown as CanvasRenderingContext2D)
+    vi.stubGlobal('Image', class { set src(_value: string) {} })
+    const session = { id: 'translation-draft', fileId: 1, title: '내 애니메이션', state: 'ready', width: 160, height: 120, frameCount: 2, progress: 100, options: { kind: 'gif', start: 0, end: .2, fps: 10 } }
+    const job = { id: 'translation-export', sessionId: session.id, options: { kind: 'gif' }, state: 'completed', progress: 100, resultFileId: 17, createdAt: 1 }
+    const host = document.createElement('div'); document.body.append(host)
+    widget = mountMediaEditor(host, { api: {
+        list: async () => ({ ok: true, data: { sessions: [session], jobs: [job] } }),
+        resources: async () => ({ ok: true, data: { cpuKnown: true, cpuPercent: 37.5, memoryKnown: true, totalRam: 16*1024**3, availableRam: 8*1024**3 } }),
+    } })
+    for (let i = 0; i < 12; i++) await Promise.resolve()
+    const click = (label: string) => [...document.querySelectorAll('button')].find(el => el.textContent === label)!.click()
+    click('열기'); click('GIF로 만들기'); click('저장하기')
+    const modal = document.querySelector<HTMLDialogElement>('.sbe-export-dialog')!, player = modal.querySelector('.sbe-player')
+    const preset = modal.querySelector<HTMLSelectElement>('.sbe-quality select')!
+    preset.value = 'max'; preset.dispatchEvent(new Event('change')); preset.focus()
+    setLanguage('en')
+    expect(modal.open).toBe(true); expect(modal.getAttribute('aria-label')).toBe('Export settings')
+    expect(modal.querySelector('.sbe-player')).toBe(player)
+    expect(preset.value).toBe('max'); expect(document.activeElement).toBe(preset)
+    expect(modal.querySelector('.sbe-export-save')!.textContent).toBe('Save again')
+    expect(modal.querySelector('[aria-label="CPU usage"]')).not.toBeNull()
+    expect(modal.querySelector('[aria-label="RAM usage"]')).not.toBeNull()
+    expect(document.body.textContent).not.toContain('editor.export.')
+    setLanguage('ko')
+    expect(modal.getAttribute('aria-label')).toBe('저장 설정'); expect(preset.value).toBe('max')
+    expect(modal.querySelector('.sbe-export-save')!.textContent).toBe('다시 저장')
+    expect(modal.querySelector('[aria-label="CPU 사용률"]')).not.toBeNull()
 })
 
 it('translates the format chooser while preserving its buttons, focus, and user video title', () => {

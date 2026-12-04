@@ -54,7 +54,8 @@ func (s *Service) Assets() http.Handler {
 					name = fmt.Sprintf("t%04d.jpg", n)
 				}
 				contentType = "image/jpeg"
-				name = filepath.Join(pageName(n/framePageSize*framePageSize), name)
+				pageSize := sessionPageSize(v)
+				name = filepath.Join(pageName(n/pageSize*pageSize), name)
 			}
 			file, err = root.Open(filepath.Join(v.ID, name))
 			root.Close()

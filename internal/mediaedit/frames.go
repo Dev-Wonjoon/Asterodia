@@ -16,7 +16,16 @@ import (
 	"github.com/Dev-Wonjoon/Asterodia/internal/media"
 )
 
-const framePageSize = 48
+const framePageSize = 96
+const maxCachedFrames = 1152
+
+// Page boundaries are persisted with new sessions; existing v2 caches use 48.
+func sessionPageSize(v Session) int {
+	if v.Options.FramePageSize == framePageSize {
+		return framePageSize
+	}
+	return 48
+}
 
 func (s *Service) Frames(ctx context.Context, req FramesRequest) api.Result {
 	leaveUpdate, updateAllowed := s.UpdateGate.Enter()
@@ -36,16 +45,33 @@ func (s *Service) Frames(ctx context.Context, req FramesRequest) api.Result {
 	if v.State != "ready" || req.Offset >= v.FrameCount {
 		return invalid("프레임 위치 또는 자료 상태를 확인하세요")
 	}
-	offset := req.Offset / framePageSize * framePageSize
-	result := FramePage{Offset: offset, Count: min(framePageSize, v.FrameCount-offset), State: "ready"}
+	pageSize := sessionPageSize(v)
+	offset := req.Offset / pageSize * pageSize
+	result := FramePage{Offset: offset, Count: min(pageSize, v.FrameCount-offset), State: "ready"}
 	if v.RenderVersion == 1 {
 		return api.Success(result)
+	}
+	if previous, ok := s.prefetchPages[v.ID]; ok && previous != offset {
+		// Superseded speculative work has no edits or output to retain.
+		if _, e = s.store.db.ExecContext(ctx, "DELETE FROM media_edit_page WHERE session_id=? AND page_offset=? AND state='pending'", v.ID, previous); e != nil {
+			return fail(e)
+		}
+		delete(s.prefetchPages, v.ID)
+	}
+	if !req.Prefetch {
+		s.pageFocusID, s.pageFocusOffset = v.ID, offset
+		delete(s.prefetchPages, v.ID)
+	}
+	var existing string
+	pageErr := s.store.db.QueryRowContext(ctx, "SELECT state FROM media_edit_page WHERE session_id=? AND page_offset=?", v.ID, offset).Scan(&existing)
+	if pageErr != nil && pageErr != sql.ErrNoRows {
+		return fail(pageErr)
 	}
 	var queued int
 	if e = s.store.db.QueryRowContext(ctx, "SELECT count(*) FROM media_edit_page WHERE state IN('pending','running')").Scan(&queued); e != nil {
 		return fail(e)
 	}
-	if queued >= 16 {
+	if queued >= 16 && (pageErr == sql.ErrNoRows || req.Retry && existing == "failed") {
 		return invalid("프레임 준비가 대기 중입니다. 잠시 후 다시 시도하세요")
 	}
 	if req.Retry {
@@ -61,6 +87,9 @@ func (s *Service) Frames(ctx context.Context, req FramesRequest) api.Result {
 		return fail(e)
 	}
 	if result.State == "pending" {
+		if req.Prefetch && !(s.pageFocusID == v.ID && s.pageFocusOffset == offset) {
+			s.prefetchPages[v.ID] = offset
+		}
 		s.signal()
 	}
 	s.pageTiming(v, &result)
@@ -78,8 +107,9 @@ func (s *Service) FrameStatus(ctx context.Context, req FramesRequest) api.Result
 	if v.State != "ready" || req.Offset >= v.FrameCount {
 		return invalid("프레임 위치를 확인하세요")
 	}
-	offset := req.Offset / framePageSize * framePageSize
-	p := FramePage{Offset: offset, Count: min(framePageSize, v.FrameCount-offset), State: "ready"}
+	pageSize := sessionPageSize(v)
+	offset := req.Offset / pageSize * pageSize
+	p := FramePage{Offset: offset, Count: min(pageSize, v.FrameCount-offset), State: "ready"}
 	if v.RenderVersion == 1 {
 		return api.Success(p)
 	}
@@ -88,6 +118,9 @@ func (s *Service) FrameStatus(ctx context.Context, req FramesRequest) api.Result
 		p.State = "missing"
 	} else if e != nil {
 		return fail(e)
+	}
+	if p.State == "ready" {
+		_, _ = s.store.db.ExecContext(ctx, "UPDATE media_edit_page SET accessed_at=? WHERE session_id=? AND page_offset=?", now(), v.ID, offset)
 	}
 	s.pageTiming(v, &p)
 	return api.Success(p)
@@ -207,6 +240,7 @@ func (s *Service) buildPage(ctx context.Context, id string, offset int) error {
 	if e != nil {
 		return e
 	}
+	pageSize := sessionPageSize(v)
 	source, path, e := s.source(ctx, id)
 	if e != nil {
 		return e
@@ -237,17 +271,17 @@ func (s *Service) buildPage(ctx context.Context, id string, offset int) error {
 		return e
 	}
 	if v.Options.NativeWebP {
-		e = s.editor.WebPFramePage(ctx, path, filepath.Join(s.cache, rel), v.FrameCount, offset, framePageSize)
+		e = s.editor.WebPFramePage(ctx, path, filepath.Join(s.cache, rel), v.FrameCount, offset, pageSize)
 	} else if v.Options.NativeGIF {
-		e = s.editor.GIFFramePage(ctx, path, filepath.Join(s.cache, rel), v.FrameCount, offset, framePageSize)
+		e = s.editor.GIFFramePage(ctx, path, filepath.Join(s.cache, rel), v.FrameCount, offset, pageSize)
 	} else if v.Options.NativeVideo {
 		var exactTime []float64
 		if timing, err := s.timing(v); err == nil && len(timing.FrameTimes) == v.FrameCount {
 			exactTime = []float64{timing.StartTime + timing.FrameTimes[offset]}
 		}
-		e = s.editor.VideoClipFramePage(ctx, path, filepath.Join(s.cache, rel), v.FrameCount, offset, framePageSize, v.Options.Start, v.Options.End, exactTime...)
+		e = s.editor.VideoClipFramePage(ctx, path, filepath.Join(s.cache, rel), v.FrameCount, offset, pageSize, v.Options.Start, v.Options.End, exactTime...)
 	} else {
-		e = s.editor.FramePage(ctx, path, filepath.Join(s.cache, rel), v.Options.Start, v.Options.End, v.Options.FPS, v.FrameCount, offset, framePageSize)
+		e = s.editor.FramePage(ctx, path, filepath.Join(s.cache, rel), v.Options.Start, v.Options.End, v.Options.FPS, v.FrameCount, offset, pageSize)
 	}
 	if e != nil {
 		_, _ = s.store.db.Exec("UPDATE media_edit_page SET state='failed',error_message='프레임을 읽지 못했습니다. 원본과 PC 연결을 확인하세요.' WHERE session_id=? AND page_offset=?", id, offset)
@@ -257,7 +291,7 @@ func (s *Service) buildPage(ctx context.Context, id string, offset int) error {
 	if openErr != nil {
 		return openErr
 	}
-	for n := offset; n < min(v.FrameCount, offset+framePageSize); n++ {
+	for n := offset; n < min(v.FrameCount, offset+pageSize); n++ {
 		f, err := pageRoot.Open(fmt.Sprintf("%012d.jpg", n))
 		if err != nil {
 			pageRoot.Close()
@@ -283,8 +317,10 @@ func (s *Service) buildPage(ctx context.Context, id string, offset int) error {
 		return e
 	}
 	// A small LRU bounds preview disk use without bounding media dimensions or length.
-	// Twenty-one pages cover 1,000 frames; retain them for immediate revisits.
-	rows, e := s.store.db.QueryContext(ctx, "SELECT session_id,page_offset FROM media_edit_page WHERE state='ready' ORDER BY accessed_at DESC LIMIT -1 OFFSET 24")
+	// Keep the same frame budget for mixed legacy 48-frame and new 96-frame pages.
+	rows, e := s.store.db.QueryContext(ctx, `SELECT p.session_id,p.page_offset,min(s.frame_count-p.page_offset,CASE WHEN json_extract(s.request_json,'$.framePageSize')=96 THEN 96 ELSE 48 END)
+		FROM media_edit_page p JOIN media_edit_session s ON s.id=p.session_id WHERE p.state='ready'
+		ORDER BY CASE WHEN p.session_id=? AND p.page_offset=? THEN 0 ELSE 1 END,p.accessed_at DESC`, id, offset)
 	if e != nil {
 		return e
 	}
@@ -293,12 +329,18 @@ func (s *Service) buildPage(ctx context.Context, id string, offset int) error {
 		offset int
 	}
 	old := []oldPage{}
+	kept := 0
 	for rows.Next() {
 		var p oldPage
-		if e = rows.Scan(&p.id, &p.offset); e != nil {
+		var count int
+		if e = rows.Scan(&p.id, &p.offset, &count); e != nil {
 			break
 		}
-		old = append(old, p)
+		if kept+count <= maxCachedFrames {
+			kept += count
+		} else {
+			old = append(old, p)
+		}
 	}
 	if e == nil {
 		e = rows.Err()
@@ -326,7 +368,7 @@ func (s *Service) runNextPage(ctx context.Context) bool {
 	}
 	var id string
 	var offset int
-	if e := s.store.db.QueryRowContext(ctx, "SELECT session_id,page_offset FROM media_edit_page WHERE state='pending' ORDER BY accessed_at LIMIT 1").Scan(&id, &offset); e != nil {
+	if e := s.store.db.QueryRowContext(ctx, "SELECT session_id,page_offset FROM media_edit_page WHERE state='pending' ORDER BY CASE WHEN session_id=? AND page_offset=? THEN 0 ELSE 1 END,accessed_at LIMIT 1", s.pageFocusID, s.pageFocusOffset).Scan(&id, &offset); e != nil {
 		s.mu.Unlock()
 		return false
 	}
@@ -335,6 +377,9 @@ func (s *Service) runNextPage(ctx context.Context) bool {
 	s.activeID = id
 	s.activeCancel = cancel
 	s.activePage = true
+	if previous, ok := s.prefetchPages[id]; ok && previous == offset {
+		delete(s.prefetchPages, id)
+	}
 	s.mu.Unlock()
 	e := s.buildPage(run, id, offset)
 	cancel()
@@ -408,6 +453,13 @@ func (s *Service) pageTiming(v Session, p *FramePage) {
 	}
 	g, err := s.timing(v)
 	if err != nil {
+		return
+	}
+	if len(g.FrameTimes) == len(g.Delays) {
+		for n := p.Offset; n < min(len(g.Delays), p.Offset+p.Count); n++ {
+			p.Times = append(p.Times, g.StartTime+g.FrameTimes[n])
+			p.Durations = append(p.Durations, float64(g.Delays[n])/float64(g.Rate()))
+		}
 		return
 	}
 	ticks := int64(0)

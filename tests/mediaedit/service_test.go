@@ -26,6 +26,21 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("ASTERODIA_INTERVAL_PROBE_HELPER") == "1" && len(os.Args) > 1 && os.Args[1] == "-v" {
+		args := strings.Join(os.Args[1:], " ")
+		if strings.Contains(args, "format=start_time") {
+			fmt.Println(`{"format":{"start_time":"0"}}`)
+		} else if strings.Contains(args, "-show_packets") {
+			_ = os.WriteFile("whole-packet-scan", []byte(args), 0600)
+			os.Exit(91)
+		} else {
+			_ = os.WriteFile("interval-probe-args", []byte(args), 0600)
+			for _, pts := range []string{"300.000000", "300.033333", "300.066667"} {
+				fmt.Printf("best_effort_timestamp_time=%s|duration_time=0.033333\n", pts)
+			}
+		}
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "-nostdin" {
 		time.Sleep(90 * time.Second)
 		os.Exit(0)

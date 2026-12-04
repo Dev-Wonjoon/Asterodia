@@ -41,6 +41,17 @@ jobs:
         run: |
           npm --prefix frontend test -- --reporter=dot
           if ($LASTEXITCODE -ne 0) { throw 'Frontend tests failed.' }
+      - name: Verify development profiling isolation
+        shell: pwsh
+        run: |
+          node tools/check-devprofile-build.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Development profiling leaked into a normal or production build.' }
+          go test -tags devprofiling . ./internal/devprofile
+          if ($LASTEXITCODE -ne 0) { throw 'Development profiling tests failed.' }
+          go test -tags 'production,devprofiling' .
+          if ($LASTEXITCODE -ne 0) { throw 'Production profiling exclusion tests failed.' }
+          node --test tests/devprofile/profile-performance.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Performance capture tests failed.' }
       # Wails builds both frontend bundles once, before Go tests embed them.
       - name: Build Windows amd64 executable and frontend
         shell: pwsh

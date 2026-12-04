@@ -3,6 +3,7 @@ package mediaedit
 import "github.com/Dev-Wonjoon/Asterodia/internal/engine"
 
 type PrepareRequest struct {
+	FramePageSize  int     `json:"framePageSize,omitempty"`
 	LocalSource    bool    `json:"localSource,omitempty"`
 	Batch          bool    `json:"batch,omitempty"`
 	QuickVideo     bool    `json:"quickVideo,omitempty"`
@@ -73,9 +74,10 @@ type Job struct {
 }
 
 type FramesRequest struct {
-	Retry  bool   `json:"retry"`
-	ID     string `json:"id"`
-	Offset int    `json:"offset"`
+	Prefetch bool   `json:"prefetch,omitempty"`
+	Retry    bool   `json:"retry"`
+	ID       string `json:"id"`
+	Offset   int    `json:"offset"`
 }
 type FramePage struct {
 	Times     []float64 `json:"times,omitempty"`

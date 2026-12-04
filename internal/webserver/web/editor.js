@@ -6,6 +6,7 @@ import { mountOutputControls } from './output-controls.js';
 // immutable frame IDs; this UI sends crop coordinates and deleted IDs only.
 const labels = { get pending() { return translate("editor.pending") }, get preparing() { return translate("editor.preparingFrames") }, get ready() { return translate("editor.readyToEdit") }, get running() { return translate("editor.converting") }, get verifying() { return translate("editor.checkingOutput") }, get publishing() { return translate("download.saving") }, get completed() { return translate("download.completed") }, get failed() { return translate("download.failed") }, get cancelled() { return translate("download.cancelled") }, get interrupted() { return translate("download.interrupted") }, get released() { return translate("editor.released") }, get stop_unconfirmed() { return translate("editor.appRestartRequired") } };
 const active = value => ['pending', 'preparing', 'running', 'verifying', 'publishing'].includes(value);
+const frameBatchSize = 96, imageBufferSize = 8;
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, Math.round(n)));
 export function formatEditTime(seconds) {
     const ticks = Math.max(0, Math.round((Number.isFinite(seconds) ? seconds : 0) * 100));
@@ -267,6 +268,7 @@ export function mountMediaEditor(host, options) {
         { get label() { return translate("editor.moveToTheFirstOrLastAllowedValue") }, keys: 'Home / End' },
     ], () => (translate("editor.focusTheStartOrEndHandleFirstArrowKeys")));
     shortcutGroup(() => (translate("editor.general")), [
+        { get label() { return translate('common.playPause') }, keys: 'Space' },
         ...['editor.start', 'editor.end', 'editor.export'].map(id => ({ get label() { return translate(shortcuts.find(item => item.id === id).label); }, get keys() { return shortcutKeys(id) || translate("shortcuts.disabled"); } })),
         { get label() { return translate("editor.moveToTheNextOrPreviousControl") }, keys: 'Tab / Shift+Tab' },
         { get label() { return translate("editor.closeShortcutsOrEditor") }, keys: 'Esc' },
@@ -284,6 +286,10 @@ export function mountMediaEditor(host, options) {
         const shortcut = frameShortcuts[index];
         bindAttribute(control, 'title', () => `${shortcut.label} (${shortcut.keys})`);
         control.setAttribute('aria-keyshortcuts', shortcut.aria);
+        if (index < 2) {
+            control.classList.add('sbe-key-hint');
+            bindAttribute(control, 'data-shortcut', () => shortcut.aria ? shortcut.keys : '');
+        }
     }
     const message = node('p', '', 'sbe-message');
     message.setAttribute('role', 'status');
@@ -331,11 +337,17 @@ export function mountMediaEditor(host, options) {
     let dead = false, busy = false, session = null, selection = new FrameRanges(), current = 0, page = 0, anchor = null;
     let frameSelectionBase = new FrameRanges(), framePointer = null, frameScroll = null, suppressFrameClick = false, frameClickTimer;
     let crop = null, appliedCrop = null, clipStart = 0, clipEnd = 0, deleted = new FrameRanges(), undo = [], redo = [], playing = false, playbackVersion = 0, playTimer, pollTimer, reading = false;
+    let lookAheadVersion = 0, aheadPage = null;
     let prepareRetry = null, createRetry = null, sessions = [], jobs = [], selectedJob = null, pointer = null, paintSerial = 0;
     const previewJobs = new Map();
+    const exportJobs = new Map(), previewSignatures = new Map();
+    let exportSubmitting = false, exportError = '', playerMode = 'edit', previousPlayerMode = 'edit';
+    let actualPreview = false, previousPreview = '';
     let previewSubmitting = false, previewError = '';
     function currentPreview() { return previewJobs.get(session?.id); }
     function previewActive() { const job = currentPreview(); return previewSubmitting || Boolean(job && active(job.state)); }
+    function currentExport() { return exportJobs.get(session?.id); }
+    function exportActive() { return exportSubmitting || Boolean(currentExport() && active(currentExport().state)); }
     const imageCache = new Map(), frameTimes = new Map(), frameDelays = new Map();
     let navTarget = null, navTimer;
     const frameURL = options.frameURL || ((id, n, thumbnail = false) => `/edit-assets/sessions/${id}/${n}${thumbnail ? '?thumbnail=1' : ''}`);
@@ -345,6 +357,10 @@ export function mountMediaEditor(host, options) {
             return;
         bindText(message, () => translateMessage(text));
         message.setAttribute('role', error ? 'alert' : 'status');
+        if (exportDialog.open) {
+            bindText(exportNotice, () => error ? translateMessage(text) : '');
+            exportNotice.hidden = !error;
+        }
     }
     async function unwrap(promise) {
         let timer;
@@ -380,7 +396,7 @@ export function mountMediaEditor(host, options) {
                 sync();
         }
     }
-    function stopPlayback() { playing = false; playbackVersion++; clearTimeout(playTimer); bindText(play, () => translate("editor.playEditedOutput")); }
+    function stopPlayback() { playing = false; playbackVersion++; lookAheadVersion++; aheadPage = null; clearTimeout(playTimer); bindText(play, () => translate('editor.player.play')); }
     const storageKey = () => `asterodia-edit-v1:${session.id}`;
     function persist() {
         if (!session || !crop)
@@ -421,8 +437,25 @@ export function mountMediaEditor(host, options) {
     const sourceSurface = node('section', undefined, 'sbe-source-surface');
     const sourceTitle = node('h3', () => (file?.title || translate("editor.editingPreview")));
     sourceSurface.append(sourceTitle);
+    const playerHome = node('div', undefined, 'sbe-player-home');
+    const player = node('section', undefined, 'sbe-player');
+    bindAttribute(player, 'aria-label', () => translate('editor.editingPreview'));
+    const playerModes = node('div', undefined, 'sbe-player-modes');
+    const editMode = button(() => translate('editor.player.edit'), () => setPlayerMode('edit'), playerModes);
+    const resultMode = button(() => translate('editor.player.result'), () => setPlayerMode('result'), playerModes);
+    const actualMode = button(() => translate('editor.actualQualityPreview'), () => {
+        stopPlayback(); source?.pause(); actualPreview = true; sync();
+    }, playerModes);
+    const playerViewport = node('div', undefined, 'sbe-player-viewport');
+    player.append(playerModes, playerViewport); playerHome.append(player); sourceSurface.append(playerHome);
+    function setPlayerMode(mode) {
+        source?.pause(); stopPlayback(); actualPreview = false; playerMode = mode;
+        if (session?.options.quickVideo) quickCrop = mode === 'edit';
+        sync(); scheduleLayout();
+    }
     panels.edit.append(sourceSurface, setup);
     let source = null, paintedSession = null, quickCrop = false, preciseCrop = null, quickPrepareRetry = null;
+    let preciseRequest = null, preciseError = '';
     const timeMode = value => value?.options.quickVideo || value?.options.kind === 'trim';
     if (file?.src && !sourceAnimation) {
         source = node('video');
@@ -430,14 +463,14 @@ export function mountMediaEditor(host, options) {
         source.controls = true;
         source.playsInline = true;
         source.className = 'sbe-source';
-        sourceSurface.append(source);
+        playerViewport.append(source);
         source.addEventListener('error', () => report(translate("editor.thisBrowserCannotPlayTheOriginalUseTheEditing")));
     }
     const cropPlaceholder = node('p', () => (file ? translate("editor.readingTheOriginalVideoYouCanSelectARange") : translate("editor.chooseCreateGifOrWebpFromAVideoCard")), 'sbe-crop-placeholder');
-    sourceSurface.append(cropPlaceholder);
-    const overview = node('section', undefined, 'sbe-overview');
+    playerViewport.append(cropPlaceholder);
+    const overview = node('details', undefined, 'sbe-overview');
     bindAttribute(overview, 'aria-label', () => translate("editor.videoOverview"));
-    overview.append(node('h3', () => translate("editor.videoOverview")));
+    overview.append(node('summary', () => translate("editor.videoOverview")));
     const overviewStatus = node('p', () => translate("editor.representativeImagesAppearFirstLoadPreciseFramesOnlyFor"), 'sbe-hint');
     const overviewGrid = node('div', undefined, 'sbe-overview-grid');
     overview.append(overviewStatus, overviewGrid);
@@ -563,41 +596,79 @@ export function mountMediaEditor(host, options) {
         }
         button(() => (translate("editor.setStartToCurrentPosition")), () => setSourceBound('start'), sourceActions);
         button(() => (translate("editor.setEndToCurrentPosition")), () => setSourceBound('end'), sourceActions);
-        let segmentEnd = null;
-        button(() => (translate("editor.playSelectedRange")), () => {
-            if (+end.value <= +start.value)
-                return report(translate("editor.endTimeMustBeAfterStartTime"), true);
-            segmentEnd = +end.value;
-            source.currentTime = +start.value;
-            source.play().catch(() => report(translate("editor.couldNotPlayTheOriginalRange"), true));
-        }, sourceActions);
-        source.addEventListener('timeupdate', () => {
-            if (segmentEnd !== null && source.currentTime >= segmentEnd) {
-                source.currentTime = +start.value;
-            }
-        });
-        source.addEventListener('pause', () => { segmentEnd = null; });
     }
     setup.append(node('p', () => (translate("editor.selectAndSaveARangeFromTheOriginalVideo")), 'sbe-hint'));
-    const prepare = button(() => (translate("editor.preciseFrameEditing")), () => action(async () => {
+    async function prepareFrames(range) {
         if (!file)
             return;
         const bounded = !sourceAnimation && (Number.isFinite(source?.duration) && source.duration > 0 || file.duration > 0);
-        const req = { fileId: file.id, fullSource: !bounded, ...(bounded ? { originalFrames: true } : {}), start: bounded ? session?.state === 'ready' ? frameTime(clipStart) ?? +start.value : +start.value : 0, end: bounded ? session?.state === 'ready' ? frameTime(clipEnd) ?? +end.value : +end.value : 0, fps: 1000, width: 0, kind: 'gif' };
+        const req = { fileId: file.id, fullSource: !bounded, ...(bounded ? { originalFrames: true } : {}), start: bounded ? range?.start ?? (session?.state === 'ready' ? frameTime(clipStart) ?? +start.value : +start.value) : 0, end: bounded ? range?.end ?? (session?.state === 'ready' ? frameTime(clipEnd) ?? +end.value : +end.value) : 0, fps: 1000, width: 0, kind: 'gif' };
         if (session && !session.options.quickVideo && (deleted.length || undo.length) && !confirm(translate("editor.prepareNewFramesYouCanReopenTheCurrentDraft")))
             return;
         if (!prepareRetry || JSON.stringify(prepareRetry.payload) !== JSON.stringify(req))
             prepareRetry = { payload: req, id: crypto.randomUUID() };
-        const previousSession = session;
-        const value = await unwrap(api.prepare({ ...req, requestId: prepareRetry.id }));
-        if (dead || session !== previousSession)
-            return;
-        prepareRetry = null;
-        preciseCrop = crop ? { crop: { ...crop }, appliedCrop: { ...(appliedCrop || crop) } } : null;
-        useSession(value);
-        report(translate("editor.preparingFramesForTheSelectedRangeCheckProgressBelow"));
-        await refresh();
-    }), setupActions, 'sbe-primary');
+        const request = { sessionId: session?.id };
+        preciseRequest = request; preciseError = ''; sync();
+        try {
+            const value = await unwrap(api.prepare({ ...req, requestId: prepareRetry.id }));
+            // Polling replaces session objects even when the selected draft is unchanged.
+            if (dead || session?.id !== request.sessionId || preciseRequest !== request)
+                return;
+            prepareRetry = null;
+            preciseCrop = crop ? { crop: { ...crop }, appliedCrop: { ...(appliedCrop || crop) } } : null;
+            useSession(value);
+            report(translate("editor.preparingFramesForTheSelectedRangeCheckProgressBelow"));
+            await refresh();
+        } catch (error) {
+            if (!dead && session?.id === request.sessionId) preciseError = error.message;
+            throw error;
+        } finally {
+            if (preciseRequest === request) preciseRequest = null;
+            if (!dead) sync();
+        }
+    }
+    const prepare = button(() => (translate('editor.preciseFrameEditing')), () => {
+        if (!sourceAnimation && (source?.duration > 0 || file?.duration > 0)) openPreciseRange();
+        else void action(() => prepareFrames());
+    }, setupActions, 'sbe-primary');
+    const preciseDialog = node('dialog', undefined, 'sbe-precise-dialog');
+    bindAttribute(preciseDialog, 'aria-label', () => translate('editor.precise.range'));
+    preciseDialog.append(node('h2', () => translate('editor.precise.range')), node('p', () => translate('editor.precise.help'), 'sbe-hint'));
+    const preciseFields = node('div', undefined, 'sbe-fields'); preciseDialog.append(preciseFields);
+    const preciseStart = numeric(() => translate('editor.startTimeSeconds'), 0, 0, 86400, .01, preciseFields);
+    const preciseEnd = numeric(() => translate('editor.endTimeSeconds'), 10, .01, 86400, .01, preciseFields);
+    const preciseNotice = node('p', '', 'sbe-warning'); preciseNotice.setAttribute('role', 'alert'); preciseNotice.hidden = true;
+    const preciseActions = node('div', undefined, 'sbe-actions'); preciseDialog.append(preciseNotice, preciseActions);
+    let preciseBounds = { start: 0, end: 0 };
+    button(() => translate('editor.precise.wholeSelection'), () => { preciseStart.value = String(preciseBounds.start); preciseEnd.value = String(preciseBounds.end); }, preciseActions);
+    button(() => translate('common.cancel'), () => closePreciseRange(), preciseActions);
+    const confirmPrecise = button(() => translate('editor.precise.load'), () => {
+        const a = +preciseStart.value, b = +preciseEnd.value;
+        if (preciseStart.value === '' || preciseEnd.value === '' || !Number.isFinite(a) || !Number.isFinite(b) || a < preciseBounds.start || b > preciseBounds.end || b <= a) {
+            bindText(preciseNotice, () => translate('editor.precise.invalidRange')); preciseNotice.hidden = false; return;
+        }
+        closePreciseRange(); void action(() => prepareFrames({ start: a, end: b }));
+    }, preciseActions, 'sbe-primary');
+    function openPreciseRange() {
+        if (busy || preciseDialog.open) return;
+        const duration = Number.isFinite(source?.duration) && source.duration > 0 ? source.duration : file.duration;
+        preciseBounds = { start: session?.state === 'ready' ? frameTime(clipStart) ?? +start.value : +start.value, end: session?.state === 'ready' ? frameTime(clipEnd) ?? +end.value : +end.value };
+        preciseBounds.start = Math.max(0, preciseBounds.start); preciseBounds.end = Math.min(duration, preciseBounds.end);
+        const a = preciseBounds.end - preciseBounds.start <= 10 ? preciseBounds.start : Math.max(preciseBounds.start, Math.min(source?.currentTime || 0, preciseBounds.end - 10));
+        preciseStart.min = String(preciseBounds.start); preciseStart.max = preciseEnd.max = String(preciseBounds.end);
+        preciseEnd.min = String(preciseBounds.start);
+        preciseStart.value = String(a); preciseEnd.value = String(Math.min(preciseBounds.end, a + 10)); preciseNotice.hidden = true;
+        if (typeof preciseDialog.showModal === 'function') preciseDialog.showModal(); else preciseDialog.setAttribute('open', '');
+        confirmPrecise.focus({ preventScroll: true });
+    }
+    function closePreciseRange() {
+        if (typeof preciseDialog.close === 'function') preciseDialog.close(); else preciseDialog.removeAttribute('open');
+        prepare.focus({ preventScroll: true });
+    }
+    preciseDialog.addEventListener('close', event => event.stopPropagation());
+    preciseDialog.addEventListener('cancel', event => { event.preventDefault(); event.stopPropagation(); closePreciseRange(); });
+    preciseDialog.addEventListener('keydown', event => { if (event.key === 'Escape' && !isComposing(event)) { event.preventDefault(); closePreciseRange(); } event.stopPropagation(); });
+    dialog.append(preciseDialog);
     setup.append(node('p', () => (translate("editor.outputPreservesOriginalOrCroppedPixelsDeletedFramesAnd")), 'sbe-hint'));
     if (!file)
         setup.hidden = true;
@@ -606,13 +677,19 @@ export function mountMediaEditor(host, options) {
     panels.edit.append(workspace);
     const muteLabel = mute.parentElement;
     workspace.append(muteLabel);
-    const summary = node('p');
+    const summary = node('p', undefined, 'sbe-edit-summary');
     workspace.append(summary);
     const gifWorkspace = node('div', undefined, 'sbe-edit-layout');
     const editMain = node('div', undefined, 'sbe-edit-main'), frameAside = node('aside', undefined, 'sbe-frame-aside');
     bindAttribute(frameAside, 'aria-label', () => translate("editor.frameNavigation"));
     frameAside.hidden = true;
     frameAside.append(node('h3', () => (translate("editor.frames"))));
+    const framePreparation = node('div', undefined, 'sbe-frame-preparation');
+    framePreparation.setAttribute('role', 'status'); framePreparation.setAttribute('aria-live', 'polite');
+    const framePreparationProgress = node('progress'); framePreparationProgress.max = 100;
+    bindAttribute(framePreparationProgress, 'aria-label', () => translate('editor.preparingFrames'));
+    const framePreparationMessage = node('p', '', 'sbe-hint');
+    framePreparation.append(framePreparationProgress, framePreparationMessage); frameAside.append(framePreparation);
     editorBody.prepend(frameAside);
     gifWorkspace.append(editMain);
     workspace.append(gifWorkspace);
@@ -653,8 +730,12 @@ export function mountMediaEditor(host, options) {
     const cropSurface = node('section', undefined, 'sbe-crop-surface');
     bindAttribute(cropSurface, 'aria-label', () => translate("editor.cropEditing"));
     cropSurface.hidden = true;
-    sourceSurface.append(cropSurface);
-    cropSurface.append(stage);
+    const editTools = node('aside', undefined, 'sbe-edit-tools'); editTools.hidden = true;
+    bindAttribute(editTools, 'aria-label', () => translate('editor.frameEditing'));
+    editTools.append(cropSurface, gifWorkspace); sourceSurface.append(editTools);
+    const frameSetup = node('details', undefined, 'sbe-frame-setup');
+    frameSetup.append(node('summary', () => translate('editor.frameSetup'))); editTools.append(frameSetup);
+    playerViewport.append(stage);
     const magnifier = node('div', undefined, 'sbe-magnifier');
     magnifier.hidden = true;
     magnifier.setAttribute('aria-hidden', 'true');
@@ -749,7 +830,7 @@ export function mountMediaEditor(host, options) {
     }, cropFields);
     cropSurface.append(node('p', () => (translate("editor.dragEdgesOrCornersToResizeOrDragInside")), 'sbe-hint'));
     const frameActions = node('div', undefined, 'sbe-actions');
-    editMain.append(frameActions);
+    player.append(frameActions);
     const previousFrame = button(() => (translate("editor.previousFrame")), () => { seekFrame(Math.max(0, current - 1)); }, frameActions);
     const nextFrame = button(() => (translate("editor.nextFrame")), () => { seekFrame(Math.min(session.frameCount - 1, current + 1)); }, frameActions);
     const position = node('span');
@@ -758,13 +839,19 @@ export function mountMediaEditor(host, options) {
     frameSlider.type = 'range';
     frameSlider.min = '0';
     bindAttribute(frameSlider, 'aria-label', () => translate("editor.currentFrame"));
-    frameSlider.addEventListener('input', () => { seekFrame(+frameSlider.value); });
-    editMain.append(frameSlider);
+    frameSlider.addEventListener('input', () => {
+        if (timeMode(session) && source) { source.pause(); source.currentTime = frameTime(+frameSlider.value); }
+        else seekFrame(+frameSlider.value);
+    });
+    player.append(frameSlider);
     const rangeActions = node('div', undefined, 'sbe-actions');
-    editMain.append(rangeActions);
-    const rangeFrom = numeric(() => (translate("editor.selectionStartNumber")), 1, 1, Number.MAX_SAFE_INTEGER, 1, rangeActions), rangeTo = numeric(() => (translate("editor.selectionEndNumber")), 1, 1, Number.MAX_SAFE_INTEGER, 1, rangeActions);
-    button(() => (translate("editor.selectRange")), () => { selection = selectedFrameRange(Math.max(0, +rangeFrom.value - 1), Math.min(session.frameCount - 1, +rangeTo.value - 1)); anchor = Math.max(0, +rangeFrom.value - 1); frameSelectionBase = new FrameRanges(selection.ranges); sync(); }, rangeActions);
-    button(() => (translate("gallery.selection.clear")), () => { selection.clear(); anchor = null; frameSelectionBase.clear(); sync(); }, rangeActions);
+    const rangeSelection = node('details', undefined, 'sbe-frame-range-details');
+    rangeSelection.append(node('summary', () => translate('editor.selectFrameRange')));
+    const rangeInputs = node('div', undefined, 'sbe-fields'); rangeSelection.append(rangeInputs);
+    editMain.append(rangeSelection, rangeActions);
+    const rangeFrom = numeric(() => (translate("editor.selectionStartNumber")), 1, 1, Number.MAX_SAFE_INTEGER, 1, rangeInputs), rangeTo = numeric(() => (translate("editor.selectionEndNumber")), 1, 1, Number.MAX_SAFE_INTEGER, 1, rangeInputs);
+    button(() => (translate("editor.selectRange")), () => { selection = selectedFrameRange(Math.max(0, +rangeFrom.value - 1), Math.min(session.frameCount - 1, +rangeTo.value - 1)); anchor = Math.max(0, +rangeFrom.value - 1); frameSelectionBase = new FrameRanges(selection.ranges); sync(); }, rangeInputs);
+    button(() => (translate("gallery.selection.clear")), () => { selection.clear(); anchor = null; frameSelectionBase.clear(); sync(); }, rangeInputs);
     const deleteButton = button(() => (translate("editor.deleteSelectedFrames")), () => {
         if (!session || !selection.size || busy)
             return;
@@ -801,11 +888,6 @@ export function mountMediaEditor(host, options) {
         remember(before);
         report(translate("editor.appliedTheSameCropAreaToAllRetainedFrames"));
     }, cropFields, 'sbe-primary');
-    const quickCropToggle = button(() => (translate("editor.adjustCropArea")), () => {
-        quickCrop = !quickCrop;
-        if (source) source.pause();
-        sync();
-    }, sourceActions);
     const cropState = node('p', '', 'sbe-hint');
     cropFields.append(cropState);
     const grid = node('nav', undefined, 'sbe-frames');
@@ -817,12 +899,17 @@ export function mountMediaEditor(host, options) {
     frameAside.append(grid);
     const paging = node('div', undefined, 'sbe-actions');
     frameAside.append(paging);
-    const prevPage = button(() => (translate("editor.previous48Frames")), () => { page--; navTarget = Math.max(0, page * 48); void renderFrames(); }, paging), pageText = node('span');
+    const prevPage = button(() => translate('editor.previousFrames', { count: frameBatchSize }), () => { page--; navTarget = Math.max(0, page * frameBatchSize); void renderFrames(); }, paging), pageText = node('span');
     paging.append(pageText);
-    const nextPage = button(() => (translate("editor.next48Frames")), () => { page++; navTarget = Math.min(session.frameCount - 1, page * 48); void renderFrames(); }, paging);
-    const previewBox = node('div', undefined, 'sbe-preview');
-    editMain.append(previewBox);
+    const nextPage = button(() => translate('editor.nextFrames', { count: frameBatchSize }), () => { page++; navTarget = Math.min(session.frameCount - 1, page * frameBatchSize); void renderFrames(); }, paging);
+    const previewBox = playerViewport;
     const play = button(() => (translate("editor.playEditedOutput")), () => {
+        if (timeMode(session) && source) {
+            if (!source.paused) { source.pause(); return; }
+            if (source.currentTime < frameTime(clipStart) || source.currentTime >= frameTime(clipEnd)) source.currentTime = frameTime(clipStart);
+            source.play().catch(() => report(translate('editor.couldNotPlayTheOriginalRange'), true));
+            return;
+        }
         if (playing)
             return stopPlayback();
         playing = true;
@@ -837,15 +924,19 @@ export function mountMediaEditor(host, options) {
                 return stopPlayback();
             n = index + 1;
             try {
-                const img = await frameImage(index);
+                const img = await frameImage(index, { valid: () => !dead && playing && version === playbackVersion });
                 if (!playing || dead || version !== playbackVersion)
                     return;
                 current = index;
                 void paint();
-                bindText(position, () => framePosition(index));
+                bindText(position, () => framePosition(index)); frameSlider.value = String(index);
                 clipControl.update(index);
+                const row = navScrollFor(index), viewport = grid.clientHeight || 320;
+                if (row < grid.scrollTop) grid.scrollTop = row;
+                else if (row + rowHeight > grid.scrollTop + viewport) grid.scrollTop = row + rowHeight - viewport;
                 renderFrames();
                 drawPreview(img);
+                prepareAhead(index);
                 playTimer = setTimeout(tick, 1000 * (frameDelays.get(index) || 1 / session.options.fps));
             }
             catch {
@@ -856,17 +947,48 @@ export function mountMediaEditor(host, options) {
             }
         }
         void tick();
-    }, previewBox);
+    }, frameActions);
+    play.setAttribute('aria-keyshortcuts', 'Space');
+    play.classList.add('sbe-key-hint'); play.setAttribute('data-shortcut', 'Space');
+    bindAttribute(play, 'title', () => `${translate('common.playPause')} (Space)`);
+    frameActions.prepend(play);
+    function handlePlaybackKey(event) {
+        const space = event.key === ' ' || event.code === 'Space';
+        if (!space || event.defaultPrevented || isComposing(event) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+            || isTextInput(event.target) || event.target.closest?.('summary') || frameActions.hidden || play.disabled) return false;
+        event.preventDefault(); event.stopPropagation();
+        if (!event.repeat) play.click();
+        return true;
+    }
     const previewCanvas = node('canvas');
     bindAttribute(previewCanvas, 'aria-label', () => translate("editor.previewWithCropAndDeletions"));
     previewBox.append(previewCanvas);
+    function paintQuickPreview() {
+        clearTimeout(playTimer);
+        if (dead || !source || !session?.options.quickVideo || source.readyState < 2 || playerMode !== 'result' || kind.value === 'trim' || actualPreview) return;
+        drawPreview(source);
+        if (!source.paused) playTimer = setTimeout(paintQuickPreview, 33);
+    }
+    source?.addEventListener('play', () => {
+        bindText(play, () => translate('editor.stopPlayback'));
+        clearTimeout(playTimer); paintQuickPreview();
+    });
+    source?.addEventListener('pause', () => { clearTimeout(playTimer); bindText(play, () => translate('editor.player.play')); });
+    source?.addEventListener('seeked', () => { if (playerMode === 'result' && session?.options.quickVideo) paintQuickPreview(); });
+    source?.addEventListener('timeupdate', () => {
+        if (!session || !timeMode(session)) return;
+        if (!source.paused && source.currentTime >= frameTime(clipEnd)) source.currentTime = frameTime(clipStart);
+        bindText(position, () => formatEditTime(source.currentTime));
+        frameSlider.value = String(Math.round((source.currentTime - session.options.start) * 1000));
+    });
     let layoutFrame = null, lastPreview = null;
     function fitCanvas(canvas, width, height) {
         const paneWidth = mainPane.clientWidth;
         const fallbackWidth = (paneWidth || dialog.clientWidth || view.innerWidth) - 40 - (paneWidth || frameAside.hidden ? 0 : 156);
         const availableWidth = Math.max(1, canvas.parentElement.clientWidth || fallbackWidth);
         const bodyHeight = editorBody.clientHeight || Math.max(1, view.innerHeight - (heading.offsetHeight || 80) - 32);
-        const scale = Math.min(availableWidth / width, Math.max(1, bodyHeight * .6) / height);
+        const availableHeight = canvas.parentElement.clientHeight || bodyHeight * .6;
+        const scale = Math.min(availableWidth / width, Math.max(1, availableHeight) / height);
         const size = { width: width * scale, height: height * scale };
         canvas.style.width = size.width + 'px';
         canvas.style.height = size.height + 'px';
@@ -892,7 +1014,60 @@ export function mountMediaEditor(host, options) {
     resizeObserver?.observe(grid);
     view.addEventListener('resize', scheduleLayout);
     const qualityBox = node('section', undefined, 'sbe-quality');
-    workspace.append(qualityBox);
+    // The native dialog keeps the editor inert and traps focus while exporting.
+    const exportDialog = node('dialog', undefined, 'sbe-export-dialog');
+    bindAttribute(exportDialog, 'aria-label', () => translate('editor.export.settings'));
+    const exportHeader = node('header', undefined, 'sbe-export-heading');
+    exportHeader.append(node('h2', () => translate('editor.export.settings')));
+    button(() => translate('common.close'), () => closeExport(), exportHeader);
+    const exportBody = node('div', undefined, 'sbe-export-body');
+    const exportPreview = node('section', undefined, 'sbe-export-preview');
+    const exportOptions = node('aside', undefined, 'sbe-export-options');
+    bindAttribute(exportOptions, 'aria-label', () => translate('editor.export.options'));
+    exportOptions.append(node('h3', () => translate('editor.export.options')), qualityBox);
+    const exportFormat = node('select');
+    for (const [value, label] of [['gif', 'GIF'], ['webp', 'WebP'], ['trim', () => translate('editor.trimVideo')]]) {
+        const option = node('option', label); option.value = value; exportFormat.append(option);
+    }
+    const exportFormatField = node('div', undefined, 'sbe-fields');
+    field(() => translate('editor.export.format'), exportFormat, exportFormatField);
+    exportOptions.insertBefore(exportFormatField, qualityBox);
+    exportOptions.insertBefore(muteLabel, qualityBox);
+    exportFormat.addEventListener('change', () => { kind.value = exportFormat.value; actualPreview = false; loadQuality(); sync(); });
+    exportBody.append(exportPreview, exportOptions);
+    const exportFooter = node('footer', undefined, 'sbe-export-footer');
+    const exportActions = node('div', undefined, 'sbe-export-actions');
+    const exportNotice = node('p', '', 'sbe-warning'); exportNotice.hidden = true; exportNotice.setAttribute('role', 'alert');
+    exportFooter.append(exportActions);
+    exportDialog.append(exportHeader, exportBody, exportFooter); dialog.append(exportDialog);
+    function openExport() {
+        if (!session || session.state !== 'ready' || exportDialog.open) return;
+        previousPlayerMode = playerMode;
+        stopPlayback(); source?.pause(); playerMode = 'result'; actualPreview = false;
+        exportPreview.prepend(player);
+        exportNotice.hidden = true;
+        if (typeof exportDialog.showModal === 'function') exportDialog.showModal();
+        else exportDialog.setAttribute('open', '');
+        sync(); scheduleLayout();
+        (cropSaveNotice.hidden ? save : applyPendingCrop).focus({ preventScroll: true });
+    }
+    function restorePlayer() {
+        stopPlayback(); source?.pause(); playerHome.append(player);
+        actualPreview = false; playerMode = previousPlayerMode;
+        if (!dead) { sync(); scheduleLayout(); openSave.focus({ preventScroll: true }); }
+    }
+    function closeExport() {
+        if (!exportDialog.open) return;
+        if (typeof exportDialog.close === 'function') exportDialog.close();
+        else { exportDialog.removeAttribute('open'); restorePlayer(); }
+    }
+    exportDialog.addEventListener('close', event => { event.stopPropagation(); restorePlayer(); });
+    exportDialog.addEventListener('cancel', event => { event.preventDefault(); event.stopPropagation(); closeExport(); });
+    exportDialog.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !isComposing(event)) { event.preventDefault(); closeExport(); }
+        if (exportDialog.open) handlePlaybackKey(event);
+        event.stopPropagation();
+    });
     const preset = node('select');
     for (const [value, text] of [['small', () => translate("editor.smallSize")], ['balanced', () => translate("editor.balanced")], ['high', () => translate("editor.highQuality")], ['max', () => translate("editor.maximumQuality")], ['custom', () => translate("gallery.custom")]]) {
         const o = node('option', text);
@@ -971,16 +1146,17 @@ export function mountMediaEditor(host, options) {
         catch { }
         createRetry = null;
         scheduleResources();
+        if (contentStarted) syncPreview();
     }
     for (const el of [preset, quality, effort, compression, dither, webpPreset])
         el.addEventListener('change', syncQuality);
     const qualityHint = node('p', '', 'sbe-hint');
-    bindText(qualityHint, () => translate("editor.framePlaybackIsForCheckingEditsCheckQualityConverts"));
+    bindText(qualityHint, () => translate('editor.preview.help'));
     qualityBox.append(qualityHint);
-    qualityBox.append(node('p', () => (translate("editor.qualityChangesDoNotAffectSizeFpsOrEdits")), 'sbe-hint'));
-    qualityBox.append(node('p', () => (translate("editor.theLatest8QualityPreviewsAreKeptTemporarily")), 'sbe-hint'));
+    advanced.append(node('p', () => translate('editor.qualityChangesDoNotAffectSizeFpsOrEdits'), 'sbe-hint'));
+    advanced.append(node('p', () => translate('editor.theLatest8QualityPreviewsAreKeptTemporarily'), 'sbe-hint'));
     const sampleControls = node('div', undefined, 'sbe-sample-controls');
-    qualityBox.append(sampleControls);
+    exportPreview.append(sampleControls);
     const sample = button(() => translate('editor.preview.create'), async () => {
         if (previewActive()) return;
         previewSubmitting = true; previewError = ''; sync();
@@ -997,8 +1173,15 @@ export function mountMediaEditor(host, options) {
     const sampleMessage = node('p', '', 'sbe-hint');
     sampleStatus.append(sampleProgress, sampleMessage); sampleControls.append(sampleStatus);
     const sampleResult = node('div', undefined, 'sbe-result sbe-sample-result');
-    sampleControls.append(sampleResult);
+    playerViewport.append(sampleResult);
+    const stalePreview = node('p', () => translate('editor.preview.stale'), 'sbe-warning');
+    sampleControls.append(stalePreview); stalePreview.hidden = true;
     let shownPreview = '';
+    function previewSignature() {
+        if (!session) return '';
+        const value = payload(); delete value.sessionId;
+        return JSON.stringify({ ...value, deleted: deleted.ranges });
+    }
     function syncPreview() {
         const job = currentPreview(), waiting = previewSubmitting || job?.state === 'pending';
         const failed = previewError || job && ['failed', 'cancelled', 'interrupted', 'released'].includes(job.state);
@@ -1010,6 +1193,14 @@ export function mountMediaEditor(host, options) {
         else sampleProgress.value = job.state === 'completed' ? 100 : percent;
         bindText(sampleMessage, () => previewError ? translateMessage(previewError) : failed ? translate('editor.preview.failed', { reason: translateMessage(job.error || labels[job.state] || job.state) }) : waiting ? translate('editor.preview.waiting') : job?.state === 'completed' ? translate('editor.preview.completed') : translate('editor.preview.percent', { percent }));
         const id = job?.state === 'completed' && job.preview ? job.id : '';
+        const stale = Boolean(id && previewSignatures.get(id) !== previewSignature());
+        stalePreview.hidden = !stale;
+        actualMode.hidden = !exportDialog.open || !id;
+        if (id && id !== previousPreview && exportDialog.open && !stale) {
+            actualPreview = true; stopPlayback(); source?.pause();
+        }
+        previousPreview = id;
+        if (!id) actualPreview = false;
         if (shownPreview !== id) {
             shownPreview = id; sampleResult.replaceChildren();
             if (id) {
@@ -1018,11 +1209,35 @@ export function mountMediaEditor(host, options) {
                 sampleResult.append(image);
             }
         }
+        sampleResult.hidden = !actualPreview;
+        syncPlayer();
     }
-    const resourceBox = node('section', undefined, 'sbe-resources');
-    workspace.append(resourceBox);
-    bindAttribute(resourceBox, 'aria-label', () => translate("editor.processingPcResources"));
-    let resourceTimer, resourceReading = false, resourceSerial = 0;
+    const resourceBox = node('section', undefined, 'sbe-resource-strip');
+    resourceBox.setAttribute('aria-label', 'CPU / RAM');
+    exportFooter.prepend(resourceBox);
+    resourceBox.hidden = !api.resources;
+    function resourceMeter(name, labelKey, className) {
+        const item = node('div', undefined, 'sbe-resource-meter ' + className);
+        const meter = node('meter');
+        meter.min = 0; meter.max = 1; meter.low = .75; meter.high = .9; meter.optimum = 0;
+        bindAttribute(meter, 'aria-label', () => translate(labelKey));
+        const value = node('span', undefined, 'sbe-resource-reading');
+        item.append(node('span', name, 'sbe-resource-name'), meter, value);
+        resourceBox.append(item);
+        function update(known, percent = 0, read = () => '') {
+            item.classList.toggle('is-unknown', !known);
+            meter.hidden = !known;
+            if (known) meter.value = Math.max(0, Math.min(1, percent / 100));
+            else meter.removeAttribute('value');
+            bindText(value, known ? read : () => translate('editor.unavailable'));
+            bindAttribute(meter, 'aria-valuetext', () => known ? `${percent.toFixed(1)}%` : translate('editor.unavailable'));
+        }
+        update(false);
+        return { update };
+    }
+    const cpuMeter = resourceMeter('CPU', 'editor.resources.cpuUsage', 'sbe-resource-cpu');
+    const ramMeter = resourceMeter('RAM', 'editor.resources.ramUsage', 'sbe-resource-memory');
+    let resourceTimer, resourceReading = false, resourceLoaded = false, resourceSerial = 0;
     const bytes = n => n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(2) + ' GiB' : n >= 1024 ** 2 ? (n / 1024 ** 2).toFixed(0) + ' MiB' : n >= 1024 ? (n / 1024).toFixed(1) + ' KiB' : n + ' B';
     function scheduleResources() {
         clearTimeout(resourceTimer);
@@ -1034,68 +1249,23 @@ export function mountMediaEditor(host, options) {
         if (dead || !session || session.localQuick || session.state !== 'ready' || !api.resources || resourceReading)
             return;
         resourceReading = true;
+        resourceBox.hidden = false;
         const serial = ++resourceSerial;
         try {
             const r = await unwrap(api.resources({ ...payload(), ...outputControls.request() }));
             if (dead || serial !== resourceSerial)
                 return;
-            const heading = node('div', undefined, 'sbe-resources-heading');
-            heading.append(node('h3', () => (translate("editor.processingPcResources"))));
-            if (r.estimateKnown)
-                heading.append(node('span', () => (r.basis === 'sampled' ? translate("editor.basedOnMeasuredPreview") : translate("editor.calculatedEstimate")), 'sbe-resource-badge'));
-            const cards = node('div', undefined, 'sbe-resource-grid');
-            function card(title, label, known, value, detail, estimateLabel, estimateKnown, estimate, unknownEstimate) {
-                const section = node('section', undefined, 'sbe-resource-card');
-                section.setAttribute('aria-label', title);
-                section.append(node('h4', title));
-                const metric = node('div', undefined, 'sbe-resource-metric');
-                metric.append(node('p', label, 'sbe-resource-label'));
-                const amount = node('p', undefined, 'sbe-resource-value');
-                if (known) {
-                    const [number, unit] = bytes(value).split(' ');
-                    amount.append(node('strong', number), node('span', unit, 'sbe-resource-unit'));
-                } else {
-                    amount.classList.add('is-unknown');
-                    bindText(amount, () => translate("editor.unavailable"));
-                }
-                metric.append(amount);
-                if (detail)
-                    metric.append(node('p', detail, 'sbe-resource-detail'));
-                const expected = node('dl', undefined, 'sbe-resource-estimate');
-                expected.append(node('dt', estimateLabel), node('dd', estimateKnown ? estimate : unknownEstimate, estimateKnown ? '' : 'is-unknown'));
-                section.append(metric, expected);
-                cards.append(section);
-                return section;
-            }
-            const low = bytes(r.lowRam), high = bytes(r.highRam);
-            const [lowNumber, lowUnit] = low.split(' '), [, highUnit] = high.split(' ');
-            const range = lowUnit === highUnit ? `${lowNumber}–${high}` : `${low} – ${high}`;
-            const memory = card(translate("editor.memoryRam"), translate("editor.available"), r.memoryKnown, r.availableRam,
-                r.memoryKnown ? translate("editor.total", { duration: bytes(r.totalRam) }) : translate("editor.couldNotReadPcMemoryInformation"),
-                translate("editor.estimatedAdditionalRam"), r.estimateKnown, range, translate("editor.cannotEstimate"));
-            memory.classList.add('sbe-resource-memory');
-            memory.classList.toggle('is-warning', Boolean(r.pressure));
-            const disk = card(translate("editor.storage"), translate("editor.freeSpace"), r.diskKnown, r.diskAvailable,
-                r.diskKnown ? '' : translate("editor.couldNotReadStorageInformation"),
-                translate("editor.estimatedTemporaryAndOutputSpace"), r.diskEstimateKnown, bytes(r.diskEstimate), translate("editor.estimatedAfterQualityCheck"));
-            disk.classList.add('sbe-resource-disk');
-            resourceBox.replaceChildren(heading, cards);
-            if (r.live?.known) {
-                const live = node('div', undefined, 'sbe-resource-live');
-                live.append(node('span', () => (translate("editor.activeEncoderRam"))), node('strong', bytes(r.live.currentBytes)), node('span', () => (translate("editor.observedPeak", { peak: bytes(r.live.observedPeakBytes) }))));
-                resourceBox.append(live);
-            }
-            if (r.note)
-                resourceBox.append(node('p', r.note, 'sbe-hint sbe-resource-note'));
-            if (r.pressure) {
-                const warning = node('div', undefined, 'sbe-resource-warning');
-                warning.append(node('strong', () => (translate("editor.lowAvailableMemoryExpected"))), node('p', () => (translate("editor.estimatedRamExceedsAvailableMemoryReduceOtherWorkOr"))));
-                resourceBox.append(warning);
-            }
+            const cpuKnown = r.cpuKnown && Number.isFinite(r.cpuPercent) && r.cpuPercent >= 0 && r.cpuPercent <= 100;
+            cpuMeter.update(cpuKnown, r.cpuPercent, () => `${r.cpuPercent.toFixed(1)}%`);
+            const memoryKnown = r.memoryKnown && Number.isFinite(r.totalRam) && r.totalRam > 0 && Number.isFinite(r.availableRam) && r.availableRam >= 0 && r.availableRam <= r.totalRam;
+            const used = r.totalRam - r.availableRam;
+            ramMeter.update(memoryKnown, used / r.totalRam * 100, () => `${bytes(used)} / ${bytes(r.totalRam)}`);
+            resourceLoaded = true;
         }
-        catch (e) {
-            if (!dead)
-                bindText(resourceBox, () => translate("editor.couldNotGetProcessingPcResourceInformation") + e.message);
+        catch {
+            if (!dead && serial === resourceSerial) {
+                cpuMeter.update(false); ramMeter.update(false); resourceLoaded = true;
+            }
         }
         finally {
             resourceReading = false;
@@ -1107,6 +1277,7 @@ export function mountMediaEditor(host, options) {
         if ((session.options.quickVideo ? kind.value : session.options.kind) !== 'trim' && JSON.stringify(crop) !== JSON.stringify(appliedCrop))
             throw new Error(translate("editor.applyTheUpdatedCropToAllFramesBeforeSaving"));
         const quick = session.options.quickVideo;
+        const signature = preview ? previewSignature() : '';
         const value = { ...payload(), ...outputControls.request(preview), preview, previewStart: preview && !quick ? nextRetained(current) : 0 };
         if (preview && quick) {
             value.trimStart = clamp(source?.currentTime ?? value.trimStart, value.trimStart, Math.max(value.trimStart, value.trimEnd-2));
@@ -1131,6 +1302,7 @@ export function mountMediaEditor(host, options) {
                 throw new Error(translate("editor.originalDimensionsCheckedAgainReviewTheCropAreaBefore"));
             }
             value.sessionId = prepared.id;
+            if (previewJobs.has(localSession.id)) { previewJobs.set(prepared.id, previewJobs.get(localSession.id)); previewJobs.delete(localSession.id); }
             persist();
         }
         const key = JSON.stringify({ value, ranges: deleted.ranges });
@@ -1153,12 +1325,91 @@ export function mountMediaEditor(host, options) {
         if (createRetry === pending)
             createRetry = null;
         selectedJob = job.id;
-        if (preview) previewJobs.set(value.sessionId, { ...job, preview: true, state: job.state || 'pending' });
+        if (preview) {
+            previewJobs.set(value.sessionId, { ...job, preview: true, state: job.state || 'pending' });
+            // Preparing a local video changes only the server session identity.
+            previewSignatures.set(job.id, signature);
+        } else exportJobs.set(value.sessionId, { ...job, state: job.state || 'pending' });
         report(preview ? translate("editor.qualityCheckQueuedConvertsUpTo2SecondsWithout") : translate("editor.saveJobQueuedProcessingContinuesOnThePcIf"));
         await refresh();
     }
-    const outputControls = mountOutputControls(workspace, { api, chooseDirectory: options.chooseOutputDirectory, onChange: changed => { if (changed) createRetry = null; sync(); } });
-    const save = button(() => (translate("editor.saveGif")), () => action(() => submit(false)), workspace, 'sbe-primary');
+    const outputControls = mountOutputControls(exportOptions, { api, chooseDirectory: options.chooseOutputDirectory, onChange: changed => { if (changed) createRetry = null; sync(); } });
+    exportOptions.prepend(node('p', () => translate('editor.export.help'), 'sbe-hint'));
+    const openSave = button(() => translate('editor.export.open'), () => openExport(), headingActions, 'sbe-primary sbe-open-export');
+    const cropSaveNotice = node('div', undefined, 'sbe-save-crop-notice');
+    cropSaveNotice.id = 'sbe-crop-pending-' + crypto.randomUUID();
+    cropSaveNotice.setAttribute('role', 'status'); cropSaveNotice.hidden = true;
+    cropSaveNotice.append(node('span', () => translate('editor.crop.pending')));
+    const applyPendingCrop = button(() => translate('editor.applyCrop'), () => {
+        applyCrop.click();
+        (exportDialog.open ? save : openSave).focus({ preventScroll: true });
+    }, cropSaveNotice);
+    headingActions.insertBefore(cropSaveNotice, openSave);
+    button(() => translate('editor.export.back'), () => closeExport(), exportActions);
+    const save = button(() => translate('editor.saveGif'), async () => {
+        if (exportActive() || busy || !exportDialog.open) return;
+        exportSubmitting = true; exportError = ''; exportNotice.hidden = true;
+        try {
+            await action(async () => {
+                try { await submit(false); }
+                catch (error) { exportError = error.message; throw error; }
+            });
+        } finally { exportSubmitting = false; if (!dead) sync(); }
+    }, exportActions, 'sbe-primary sbe-export-save');
+    const exportStatus = node('div', undefined, 'sbe-export-status');
+    exportStatus.setAttribute('role', 'status'); exportStatus.setAttribute('aria-live', 'polite');
+    const exportProgress = node('progress'); exportProgress.max = 100;
+    bindAttribute(exportProgress, 'aria-label', () => translate('editor.export.progress'));
+    const exportMessage = node('p', '', 'sbe-hint');
+    exportStatus.append(exportProgress, exportMessage);
+    exportFooter.append(exportStatus, exportNotice);
+    const viewSaved = button(() => translate('editor.viewResult'), () => {
+        selectedJob = currentExport()?.id; closeExport(); selectTab('jobs'); renderResult();
+    }, exportActions);
+    function syncExport() {
+        const job = currentExport(), waiting = exportSubmitting || job?.state === 'pending';
+        const completed = !exportSubmitting && job?.state === 'completed';
+        const failed = !exportSubmitting && (exportError || job && !active(job.state) && job.state !== 'completed');
+        const percent = clamp(Number(job?.progress) || 0, 0, 100);
+        exportStatus.hidden = !job && !exportSubmitting && !exportError;
+        exportProgress.hidden = Boolean(failed);
+        if (waiting) exportProgress.removeAttribute('value');
+        else exportProgress.value = job?.state === 'completed' ? 100 : Math.min(99, percent);
+        bindText(exportMessage, () => exportError ? translateMessage(exportError) : failed ? translate('editor.export.failed', { reason: translateMessage(job.error || labels[job.state] || job.state) }) : waiting ? translate(exportSubmitting ? 'editor.export.preparing' : 'editor.export.waiting') : job?.state === 'completed' ? translate('editor.export.completed') : `${labels[job?.state] || translate('editor.export.running')} · ${Math.min(99, percent)}%`);
+        viewSaved.hidden = exportSubmitting || job?.state !== 'completed' || !job.resultFileId;
+        viewSaved.classList.toggle('sbe-primary', !viewSaved.hidden);
+        save.classList.toggle('sbe-primary', viewSaved.hidden);
+        bindText(save, () => exportActive() ? translate(waiting ? exportSubmitting ? 'editor.export.preparing' : 'editor.export.waiting' : 'editor.export.running') : completed ? translate('editor.export.again') : kind.value === 'webp' ? translate('editor.saveWebp') : kind.value === 'trim' ? translate('editor.saveTrimmedVideo') : translate('editor.saveGif'));
+    }
+    function syncPlayer() {
+        const ready = session?.state === 'ready', timed = ready && timeMode(session);
+        const trim = (session?.options.quickVideo ? kind.value : session?.options.kind) === 'trim';
+        const editing = playerMode === 'edit' && !exportDialog.open;
+        const canCrop = ready && !trim && (!timed || quickCrop);
+        playerModes.hidden = !ready || trim;
+        editMode.hidden = exportDialog.open;
+        editMode.setAttribute('aria-pressed', String(editing && !actualPreview));
+        resultMode.setAttribute('aria-pressed', String(playerMode === 'result' && !actualPreview));
+        actualMode.setAttribute('aria-pressed', String(actualPreview));
+        stage.hidden = !canCrop || !editing || actualPreview;
+        cropSurface.hidden = stage.hidden;
+        previewCanvas.hidden = !ready || trim || playerMode !== 'result' || actualPreview;
+        sampleResult.hidden = !actualPreview;
+        if (source) {
+            source.controls = !ready;
+            source.hidden = actualPreview || session && session.fileId !== file?.id || ready && !trim && (!timed || playerMode === 'result' || quickCrop);
+        }
+        frameActions.hidden = !ready || actualPreview || Boolean(timed && !source);
+        frameSlider.hidden = frameActions.hidden;
+        previousFrame.hidden = nextFrame.hidden = Boolean(timed);
+        play.disabled = !ready;
+        if (timed) {
+            frameSlider.max = String(Math.max(0, editableCount(session) - 1));
+            frameSlider.value = String(Math.round(((source?.currentTime || 0) - session.options.start) * 1000));
+            bindText(position, () => formatEditTime(source?.currentTime || 0));
+            if (session.options.quickVideo && playerMode === 'result' && !actualPreview) paintQuickPreview();
+        }
+    }
     const history = panels.drafts;
     history.append(node('h3', () => translate('editor.tabs.drafts')));
     panels.jobs.append(node('h3', () => translate('editor.tabs.jobs')));
@@ -1175,7 +1426,7 @@ export function mountMediaEditor(host, options) {
     const sessionList = node('div'), jobList = node('div'), resultBox = node('div', undefined, 'sbe-result');
     history.append(sessionList); panels.jobs.append(jobList, resultBox);
     function useSession(value) {
-        if (value.id !== session?.id) previewError = '';
+        if (value.id !== session?.id) { previewError = ''; exportError = ''; preciseError = ''; actualPreview = false; playerMode = 'edit'; }
         if (!file && value.id !== session?.id) formatSelected = value.options.kind === 'trim';
         stopFrameDrag(); anchor = null; frameSelectionBase.clear();
         const sourceStart = +start.value, sourceEnd = +end.value;
@@ -1194,6 +1445,7 @@ export function mountMediaEditor(host, options) {
         selection.clear();
         imageCache.clear();
         frameTimes.clear();
+        timingRequests.clear();
         frameDelays.clear();
         navTarget = 0;
         deleted = new FrameRanges();
@@ -1246,23 +1498,35 @@ export function mountMediaEditor(host, options) {
     }
     function validSnapshot(value) { return value && value.crop && Array.isArray(value.deleted); }
     function validRanges(value) { const r = new FrameRanges(value); r.ranges = r.ranges.filter(v => v.first < session.frameCount).map(v => ({ ...v, last: Math.min(v.last, session.frameCount - 1) })); return r; }
-    const pages = new Map();
-    async function ensurePage(n) {
+    const pages = new Map(), readyPages = new Map();
+    const pageSize = () => session?.options.framePageSize === frameBatchSize ? frameBatchSize : 48;
+    async function ensurePage(n, { prefetch = false, valid = () => true } = {}) {
         if (session.renderVersion !== 2 || !api.frames)
             return;
-        const id = session.id, offset = Math.floor(n / 48) * 48, key = id + ':' + offset;
-        if (pages.has(key))
-            return pages.get(key);
+        const id = session.id, offset = Math.floor(n / pageSize()) * pageSize(), key = id + ':' + offset;
+        if (Date.now() - (readyPages.get(key) ?? -Infinity) < 30000) return;
+        if (pages.has(key)) {
+            const entry = pages.get(key);
+            if (!prefetch) entry.valid = valid;
+            if (!prefetch && entry.prefetch) {
+                entry.prefetch = false;
+                void unwrap(api.frames({ id, offset })).catch(() => {});
+            }
+            return entry.promise;
+        }
+        const entry = { prefetch, valid, promise: null };
         const pending = (async () => {
             let p = await unwrap(api.frameStatus({ id, offset }));
+            if (dead || session?.id !== id || !entry.valid()) throw new Error('Frame request superseded');
             if (p.state === 'missing')
-                p = await unwrap(api.frames({ id, offset }));
+                p = await unwrap(api.frames({ id, offset, ...(entry.prefetch ? { prefetch: true } : {}) }));
             while (['pending', 'running'].includes(p.state)) {
-                if (dead || session?.id !== id)
+                if (dead || session?.id !== id || !entry.valid())
                     throw new Error(translate("editor.theEditingViewHasChanged"));
                 await new Promise(resolve => setTimeout(resolve, 600));
                 p = await unwrap(api.frameStatus({ id, offset }));
             }
+            if (dead || session?.id !== id || !entry.valid()) throw new Error('Frame request superseded');
             if ((session?.options.nativeGIF || session?.options.nativeVideo || session?.options.nativeWebP) && !p.times?.length)
                 throw new Error(translate("editor.couldNotReadOriginalFrameTimingPrepareTheEditing"));
             cacheTiming(p);
@@ -1272,31 +1536,85 @@ export function mountMediaEditor(host, options) {
             }
             if (p.state !== 'ready')
                 throw new Error(p.error || translate("editor.framePreparationFailedReopenThePageToRetry"));
+            readyPages.delete(key); readyPages.set(key, Date.now());
+            if (readyPages.size > 24) readyPages.delete(readyPages.keys().next().value);
         })();
-        pages.set(key, pending);
+        entry.promise = pending; pages.set(key, entry);
         try {
             await pending;
         }
         finally {
-            pages.delete(key);
+            if (pages.get(key) === entry) pages.delete(key);
         }
     }
-    async function frameImage(n) {
-        const key = session.id + ':' + n;
-        if (imageCache.has(key))
-            return imageCache.get(key);
-        await ensurePage(n);
-        const promise = new Promise((resolve, reject) => { const img = new Image(); img.onload = () => resolve(img); img.onerror = () => reject(new Error(translate("editor.frameLoadingFailed"))); img.src = frameURL(session.id, n); });
-        imageCache.set(key, promise);
-        if (imageCache.size > 8)
+    async function frameImage(n, options = {}) {
+        const id = session.id, key = id + ':' + n;
+        if (imageCache.has(key)) {
+            const entry = imageCache.get(key);
+            if (!entry.resolved && entry.options.valid && !entry.options.valid()) imageCache.delete(key);
+            else {
+                if (!options.prefetch && entry.options.prefetch) {
+                    entry.options.prefetch = false; entry.options.valid = options.valid || (() => true);
+                    void ensurePage(n, options).catch(() => {});
+                }
+                imageCache.delete(key); imageCache.set(key, entry); return entry.promise;
+            }
+        }
+        const entry = { options, promise: null, resolved: false };
+        const promise = (async () => {
+            for (let attempt = 0; attempt < 2; attempt++) {
+                await ensurePage(n, options);
+                if (dead || session?.id !== id || options.valid && !options.valid()) throw new Error('Frame request superseded');
+                try {
+                    const image = await new Promise((resolve, reject) => {
+                        const img = new Image();
+                        img.onload = async () => { try { if (img.decode) await img.decode(); resolve(img); } catch (error) { reject(error); } };
+                        img.onerror = () => reject(new Error(translate('editor.frameLoadingFailed'))); img.src = frameURL(id, n);
+                    });
+                    entry.resolved = true; return image;
+                } catch (error) {
+                    readyPages.delete(id + ':' + Math.floor(n / pageSize()) * pageSize());
+                    if (attempt || session?.renderVersion !== 2 || !api.frames) throw error;
+                }
+            }
+        })();
+        entry.promise = promise; imageCache.set(key, entry);
+        if (imageCache.size > imageBufferSize)
             imageCache.delete(imageCache.keys().next().value);
         try {
             return await promise;
         }
         catch (e) {
-            imageCache.delete(key);
+            if (imageCache.get(key) === entry) imageCache.delete(key);
             throw e;
         }
+    }
+    function prepareAhead(n) {
+        if (!session || timeMode(session) || session.state !== 'ready') return;
+        const id = session.id, version = lookAheadVersion;
+        const valid = () => !dead && session?.id === id && lookAheadVersion === version;
+        const warm = async first => {
+            let frame = deleted.next(Math.max(clipStart, first), clipEnd);
+            for (let count = 0; count < 4 && frame !== undefined && frame !== null && valid(); count++) {
+                await frameImage(frame, { prefetch: true, valid });
+                frame = deleted.next(frame + 1, clipEnd);
+            }
+        };
+        void warm(n + 1).catch(() => {});
+        const base = Math.floor(n / frameBatchSize) * frameBatchSize;
+        if (n < base + frameBatchSize / 2 || !api.frames || session.renderVersion !== 2) return;
+        const first = deleted.next(base + frameBatchSize, clipEnd);
+        if (first === undefined || first === null) return;
+        const target = Math.floor(first / frameBatchSize) * frameBatchSize;
+        if (aheadPage?.id === id && aheadPage.target === target && aheadPage.version === version) return;
+        const task = { id, target, version }; aheadPage = task;
+        void (async () => {
+            const limit = Math.min(clipEnd, target + frameBatchSize);
+            for (let offset = target; offset < limit && valid(); offset += pageSize()) {
+                const retained = deleted.next(Math.max(offset, clipStart), Math.min(offset + pageSize(), limit));
+                if (retained !== undefined && retained !== null) await ensurePage(retained, { prefetch: true, valid });
+            }
+        })().catch(() => { if (aheadPage === task) aheadPage = null; });
     }
     function drawPreview(img) {
         if (!appliedCrop)
@@ -1315,9 +1633,9 @@ export function mountMediaEditor(host, options) {
         if (!session || session.state !== 'ready' || session.options.kind === 'trim')
             return;
         if (session.options.quickVideo && (!quickCrop || !source || source.readyState < 2)) return;
-        const serial = ++paintSerial;
+        const serial = ++paintSerial, viewVersion = lookAheadVersion;
         try {
-            const img = session.options.quickVideo ? source : await frameImage(current);
+            const img = session.options.quickVideo ? source : await frameImage(current, { valid: () => !dead && viewVersion === lookAheadVersion });
             if (dead || serial !== paintSerial)
                 return;
             magnifierImage = { sessionId: session.id, image: img };
@@ -1328,7 +1646,7 @@ export function mountMediaEditor(host, options) {
             ctx.clearRect(0, 0, stage.width, stage.height);
             ctx.drawImage(img, 0, 0, stage.width, stage.height);
             paintedSession = session.id;
-            if (source) source.hidden = !session.options.quickVideo || quickCrop;
+            if (source) source.hidden = !session.options.quickVideo || quickCrop || playerMode === 'result';
             const x = crop.x * sx, y = crop.y * sy, w = crop.width * sx, h = crop.height * sy;
             ctx.fillStyle = '#0009';
             ctx.beginPath();
@@ -1343,10 +1661,11 @@ export function mountMediaEditor(host, options) {
                 ctx.fillRect(hx - 4, hy - 4, 8, 8);
             if (!playing)
                 drawPreview(img);
+            prepareAhead(current);
             drawMagnifier();
         }
         catch {
-            if (!dead && serial === paintSerial)
+            if (!dead && serial === paintSerial && viewVersion === lookAheadVersion)
                 report(translate("editor.couldNotLoadFramesCheckEditingDataAndThe"), true);
         }
     }
@@ -1357,11 +1676,16 @@ export function mountMediaEditor(host, options) {
             frameTimes.set(p.offset + i, p.times[i]);
             frameDelays.set(p.offset + i, p.durations[i]);
         }
+        syncSummary();
     }
+    const timingRequests = new Map();
     async function requestTiming(n) {
         if (!(session?.options.nativeGIF || session?.options.nativeVideo || session?.options.nativeWebP) || !api.frameStatus || n >= session.frameCount || frameTimes.has(n))
             return;
         const id = session.id;
+        const key = id + ':' + Math.floor(n / pageSize());
+        if (timingRequests.has(key)) return;
+        const token = {}; timingRequests.set(key, token);
         try {
             const p = await unwrap(api.frameStatus({ id, offset: n }));
             if (session?.id !== id || dead)
@@ -1371,6 +1695,7 @@ export function mountMediaEditor(host, options) {
             bindText(position, () => framePosition(current));
         }
         catch { }
+        finally { if (timingRequests.get(key) === token) timingRequests.delete(key); }
     }
     function editableCount(v) { return timeMode(v) ? Math.max(1, Math.ceil((v.options.end - v.options.start) * 1000)) : v?.frameCount || 1; }
     function frameTime(n) {
@@ -1392,7 +1717,7 @@ export function mountMediaEditor(host, options) {
             return;
         stopPlayback();
         current = clamp(n, 0, session.frameCount - 1);
-        page = Math.floor(current / 48);
+        page = Math.floor(current / frameBatchSize);
         navTarget = reveal ? current : null;
         const time = frameTime(current);
         if (source && time !== null) {
@@ -1501,9 +1826,11 @@ export function mountMediaEditor(host, options) {
             navTarget = null;
         }
         const savedScroll = grid.scrollTop;
-        const first = clamp(count * rowHeight <= maxScrollHeight ? Math.floor(grid.scrollTop / rowHeight) : grid.scrollTop / Math.max(1, total - view) * Math.max(0, count - Math.ceil(view / rowHeight)), 0, Math.max(0, count - 1));
-        page = Math.floor(first / 48);
-        const end = Math.min(count, first + 48), key = session.id + '/' + first + '/' + count;
+        const visibleFirst = clamp(count * rowHeight <= maxScrollHeight ? Math.floor(grid.scrollTop / rowHeight) : grid.scrollTop / Math.max(1, total - view) * Math.max(0, count - Math.ceil(view / rowHeight)), 0, Math.max(0, count - 1));
+        // Overscan in small blocks so following playback does not rebuild 96 rows every frame.
+        const first = Math.floor(visibleFirst / 16) * 16;
+        page = Math.floor((visibleFirst + Math.ceil(view / (2 * rowHeight))) / frameBatchSize);
+        const end = Math.min(count, first + frameBatchSize), key = session.id + '/' + first + '/' + count;
         if (frameGridKey !== key) {
             frameGridKey = key;
             grid.replaceChildren();
@@ -1559,11 +1886,41 @@ export function mountMediaEditor(host, options) {
         return n;
     }
     function retainedDuration() {
-        if (!session)
-            return '';
-        if (session.options.nativeGIF || session.options.nativeVideo || session.options.nativeWebP)
-            return translate("editor.preserveOriginalFrameTiming");
-        return translate("download.about") + (retainedCount() / session.options.fps).toFixed(2) + translate("editor.s");
+        if (timeMode(session)) return frameTime(clipEnd) - frameTime(clipStart);
+        if (!(session.options.nativeGIF || session.options.nativeVideo || session.options.nativeWebP)) return retainedCount() / session.options.fps;
+        let duration = 0, first = clipStart, known = true;
+        function span(a, b) {
+            if (b <= a) return;
+            const start = frameTime(a), end = frameTime(b);
+            if (start === null || end === null) {
+                known = false;
+                if (start === null) void requestTiming(a);
+                if (end === null) void requestTiming(b);
+            } else duration += end - start;
+        }
+        for (const range of deleted.ranges) {
+            if (range.last < first) continue;
+            if (range.first >= clipEnd) break;
+            span(first, Math.min(range.first, clipEnd));
+            first = Math.max(first, range.last + 1);
+        }
+        span(first, clipEnd);
+        return known ? Math.max(0, duration) : null;
+    }
+    function syncSummary() {
+        if (!session) return;
+        if (session.state !== 'ready') {
+            bindText(summary, () => `${session.cancelling ? translate('gallery.cancelling') : labels[session.state] || session.state} · ${session.progress}%${session.error ? ' · ' + translateMessage(session.error) : ''}`);
+            return;
+        }
+        const duration = retainedDuration();
+        const trim = (session.options.quickVideo ? kind.value : session.options.kind) === 'trim';
+        const size = trim ? session : appliedCrop || crop || session;
+        bindText(summary, () => [
+            ...(!timeMode(session) ? [translate('editor.summary.frames', { count: retainedCount() })] : []),
+            duration === null ? translate('editor.summary.durationPending') : translate('editor.summary.duration', { seconds: duration.toFixed(2) }),
+            `${size.width}×${size.height}px`,
+        ].join(' · '));
     }
     function sync() {
         if (dead)
@@ -1583,6 +1940,7 @@ export function mountMediaEditor(host, options) {
             return count ? translate('editor.tabs.jobsActive', { count }) : translate('editor.tabs.jobs');
         });
         syncPreview();
+        syncExport();
         bindText(formatSource, () => file?.title || session?.title || '');
         editorBody.hidden = picking;
         shortcutsPanel.hidden = picking || shortcutsPanel.hidden;
@@ -1596,14 +1954,25 @@ export function mountMediaEditor(host, options) {
         fps.disabled = kind.value === 'trim' || sourceAnimation || !!(session?.options.nativeGIF || session?.options.nativeWebP);
         mute.disabled = kind.value !== 'trim';
         prepare.disabled = busy || !file || !formatSelected;
-        bindText(prepare, () => sourceAnimation ? translate("editor.loadFrames") : translate("editor.preciseFrameEditing"));
         prepare.hidden = !sourceAnimation && kind.value === 'trim';
         workspace.hidden = !session;
+        cropSaveNotice.hidden = true;
         clipControl.root.hidden = session?.state !== 'ready';
         const quick = !!session?.options.quickVideo;
         const frameEditing = session?.state === 'ready' && session.options.kind !== 'trim' && !quick;
+        bindText(prepare, () => sourceAnimation ? translate('editor.loadFrames') : frameEditing ? translate('editor.precise.changeRange') : translate('editor.preciseFrameEditing'));
         const trimMode = (quick ? kind.value : session?.options.kind ?? kind.value) === 'trim';
-        const cropEditing = frameEditing || quick && quickCrop && !trimMode;
+        const cropEditing = (frameEditing || quick && quickCrop && !trimMode) && playerMode === 'edit' && !exportDialog.open;
+        const hasTools = frameEditing || quick && quickCrop && !trimMode;
+        sourceSurface.classList.toggle('has-tools', hasTools);
+        editTools.hidden = !hasTools;
+        setup.classList.toggle('is-ready', session?.state === 'ready');
+        frameSetup.hidden = !frameEditing;
+        const setupParent = frameEditing ? frameSetup : panels.edit;
+        if (setup.parentElement !== setupParent) {
+            if (frameEditing) frameSetup.append(setup);
+            else panels.edit.insertBefore(setup, workspace);
+        }
         const sourceMatches = !session || session.fileId === file?.id;
         overview.hidden = !source || !api.overview || !sourceMatches || !!session && !timeMode(session);
         sourceSurface.hidden = false;
@@ -1612,13 +1981,19 @@ export function mountMediaEditor(host, options) {
             source.hidden = !sourceMatches || cropEditing && paintedSession === session.id;
         }
         sourceActions.hidden = !source || !sourceMatches || !!session && !timeMode(session);
-        quickCropToggle.hidden = !quick || trimMode;
-        bindText(quickCropToggle, () => quickCrop ? translate("editor.backToVideo") : translate("editor.adjustCropArea"));
-        quickCropToggle.setAttribute('aria-pressed', String(quickCrop));
         cropSurface.hidden = !cropEditing;
+        syncPlayer();
         cropPlaceholder.hidden = frameEditing || Boolean(source) && sourceMatches || trimMode;
-        frameAside.hidden = !frameEditing || currentTab !== 'edit';
-        editorBody.classList.toggle('has-frames', Boolean(frameEditing) && currentTab === 'edit');
+        const framePanel = Boolean(preciseRequest || preciseError || session && session.options.kind !== 'trim' && !quick);
+        frameAside.hidden = !framePanel || currentTab !== 'edit';
+        editorBody.classList.toggle('has-frames', framePanel && currentTab === 'edit');
+        framePreparation.hidden = frameEditing;
+        grid.hidden = frameSelectionCount.hidden = paging.hidden = !frameEditing;
+        const frameError = preciseError || !preciseRequest && session?.error;
+        framePreparationProgress.hidden = Boolean(frameError) || !preciseRequest && session && !active(session.state);
+        if (preciseRequest || session?.state === 'pending') framePreparationProgress.removeAttribute('value');
+        else framePreparationProgress.value = Number(session?.progress) || 0;
+        bindText(framePreparationMessage, () => frameError ? translateMessage(frameError) : preciseRequest ? translate('editor.preparingFrames') : labels[session?.state] || translate('editor.preparingFrames'));
         frameShortcutGroup.hidden = !frameEditing;
         rangeShortcutGroup.hidden = !(session?.state === 'ready' || !setup.hidden && !sourceAnimation);
         bindText(shortcutMode, () => !session || session.state !== 'ready' ? translate("editor.shortcutsForTheCurrentModeAppearAfterEditingData") : frameEditing ? translate("editor.keyboardShortcutsForGifAndWebpFrameEditing") : translate("editor.videoTrimmingSupportsRangeHandleAndGeneralShortcuts"));
@@ -1626,6 +2001,7 @@ export function mountMediaEditor(host, options) {
         sourceRange.update();
         if (!session) {
             save.disabled = true;
+            openSave.disabled = true;
             sample.disabled = true;
             return;
         }
@@ -1635,16 +2011,34 @@ export function mountMediaEditor(host, options) {
         gifWorkspace.hidden = !frameEditing;
         muteLabel.hidden = gif || !ready;
         mute.disabled = !ready;
-        bindText(summary, () => quick ? translate("editor.selectedRangeS", { title: session.title, seconds: (frameTime(clipEnd)-frameTime(clipStart)).toFixed(2) }) : `${session.title} · ${session.cancelling ? translate("gallery.cancelling") : labels[session.state] || session.state} ${session.progress}%` + (ready && gif ? translate("editor.ofFramesRetainedPx", { total: session.frameCount, retained: retainedCount(), duration: retainedDuration(), width: crop?.width || session.width, height: crop?.height || session.height }) : '') + (session.error ? ` · ${session.error}` : ''));
-        bindText(save, () => gif ? (kind.value === 'webp' ? translate("editor.saveWebp") : translate("editor.saveGif")) : translate("editor.saveTrimmedVideo"));
+        syncSummary();
+        const cropPending = ready && gif && crop && JSON.stringify(crop) !== JSON.stringify(appliedCrop);
+        cropSaveNotice.hidden = !cropPending || picking || currentTab !== 'edit' && !exportDialog.open;
+        if (exportDialog.open) exportFooter.insertBefore(cropSaveNotice, exportStatus);
+        else headingActions.insertBefore(cropSaveNotice, openSave);
+        applyPendingCrop.disabled = busy || exportActive() || previewActive();
+        applyCrop.classList.toggle('is-pending', Boolean(cropPending));
         qualityBox.hidden = !gif || !ready;
+        sampleControls.hidden = !gif || !ready;
         sample.disabled = busy || !ready;
-        if (ready && !resourceBox.childNodes.length)
+        if (ready && !resourceLoaded && api.resources)
             scheduleResources();
-        save.disabled = busy || !ready || !formatSelected || !outputControls.ready() || !quick && (kind.value === 'trim') !== (session.options.kind === 'trim');
-        outputControls.setDisabled(busy);
+        openSave.disabled = busy || !ready || !formatSelected;
+        save.disabled = openSave.disabled || exportActive() || cropPending || !outputControls.ready() || !quick && (kind.value === 'trim') !== (session.options.kind === 'trim');
+        if (cropPending) save.setAttribute('aria-describedby', cropSaveNotice.id);
+        else save.removeAttribute('aria-describedby');
+        outputControls.setDisabled(busy || exportActive());
         sample.disabled = save.disabled || previewActive();
-        resourceBox.hidden = !!session.localQuick;
+        const qualityBlocked = busy || exportActive() || previewActive();
+        exportFormat.value = kind.value;
+        exportFormat.disabled = qualityBlocked;
+        exportFormat.querySelector('option[value=trim]').disabled = !quick && session.options.kind !== 'trim';
+        for (const option of exportFormat.querySelectorAll('option:not([value=trim])')) option.disabled = !quick && session.options.kind === 'trim';
+        preset.disabled = compression.disabled = dither.disabled = qualityBlocked;
+        quality.disabled = qualityBlocked || preset.value !== 'custom';
+        effort.disabled = qualityBlocked || preset.value !== 'custom' || kind.value === 'webp' && compression.value !== 'lossless' && webpPreset.value !== 'none';
+        webpPreset.disabled = qualityBlocked || compression.value === 'lossless';
+        resourceBox.hidden = !api.resources;
         clipControl.update(current);
         if (ready && quick) {
             start.value = String(frameTime(clipStart)); end.value = String(frameTime(clipEnd));
@@ -1654,7 +2048,6 @@ export function mountMediaEditor(host, options) {
                 if (doc.activeElement !== cropInputs[key]) cropInputs[key].value = String(crop[key]);
             }
             bindText(cropState, () => JSON.stringify(crop) === JSON.stringify(appliedCrop) ? translate("editor.pxApplied", { width: appliedCrop.width, height: appliedCrop.height }) : translate("editor.afterChangingTheCropSelectApplyCrop"));
-            bindText(qualityHint, () => translate("editor.convertsTheSelectedRangeFromOriginalFramesQualityCheck"));
             if (quickCrop) void paint();
             return;
         }
@@ -1774,6 +2167,7 @@ export function mountMediaEditor(host, options) {
     view.addEventListener('blur', cancelCropPointer);
     dialog.addEventListener('keydown', event => {
         if (event.defaultPrevented || isComposing(event)) return;
+        if (exportDialog.open || preciseDialog.open) return;
         if (!formatChooser.hidden) {
             if (event.key === 'Escape' && openedEditor) { event.preventDefault(); event.stopPropagation(); formatSelected = true; sync(); changeFormat.focus(); }
             return;
@@ -1786,6 +2180,7 @@ export function mountMediaEditor(host, options) {
         const frameCheckbox = grid.contains(event.target) && event.target.tagName === 'INPUT' && event.target.type === 'checkbox';
         if (currentTab !== 'edit' || tabs.contains(event.target) || shortcutsPanel.contains(event.target) || busy || !session || session.state !== 'ready' || !frameCheckbox && isTextInput(event.target))
             return;
+        if (handlePlaybackKey(event)) return;
         const item = matchShortcut(event, 'editor');
         if (!item) return;
         if (timeMode(session) && ['editor.previous', 'editor.next', 'editor.delete'].includes(item.id)) return;
@@ -1795,7 +2190,7 @@ export function mountMediaEditor(host, options) {
         if (item.id === 'editor.delete') deleteButton.click();
         if (item.id === 'editor.undo') undoButton.click();
         if (item.id === 'editor.redo') redoButton.click();
-        if (item.id === 'editor.export' && !save.disabled && confirm(translate("editor.exportUsingTheCurrentOutputSettings"))) save.click();
+        if (item.id === 'editor.export' && !openSave.disabled) openSave.click();
         if (item.id === 'editor.start' || item.id === 'editor.end') {
             const before = snapshot();
             const position = timeMode(session) && source ? Math.round((source.currentTime - session.options.start) * 1000) : current;
@@ -1916,6 +2311,14 @@ export function mountMediaEditor(host, options) {
                 return;
             sessions = value.sessions.filter(item => !item.options.batch);
             jobs = value.jobs.filter(item => !item.options.batch);
+            for (const [id, previous] of exportJobs) {
+                const latest = jobs.find(job => job.id === previous.id);
+                if (latest) exportJobs.set(id, latest);
+            }
+            for (const job of [...jobs].sort((a, b) => b.createdAt - a.createdAt)) {
+                const id = job.sessionId || job.options?.sessionId;
+                if (!job.preview && id && !exportJobs.has(id)) exportJobs.set(id, job);
+            }
             for (const [id, previous] of previewJobs) {
                 const latest = jobs.find(job => job.id === previous.id);
                 if (latest) previewJobs.set(id, latest);
@@ -1981,7 +2384,7 @@ export function mountMediaEditor(host, options) {
         if (source && file?.src) source.src = file.src;
         void refresh(); void loadOverview();
     }
-    dialog.addEventListener('close', () => { persist(); destroy(); onClose?.(); });
+    dialog.addEventListener('close', event => { if (event.target === dialog) { persist(); destroy(); onClose?.(); } });
     function destroy() {
         if (dead)
             return;

@@ -22,8 +22,8 @@ it('saves one physical directory independently of multiple albums and pending ta
     const tag = document.querySelector<HTMLInputElement>('[aria-label="결과물 태그 입력"]')!; tag.value = '움짤, 여행, 움짤'
     expect(controls!.request()).toEqual({ outputDirectory: 'D:/Working', albumIds: [1, 2], tagNames: ['여행', '움짤'].sort() })
     expect(controls!.request(true)).toEqual({})
-    button('이번 출력 폴더 선택').click(); await flush(); expect(controls!.request().outputDirectory).toBe('E:/One-off')
-    button('기본 작업 폴더 사용').click(); expect(controls!.request().outputDirectory).toBe('D:/Working')
+    button('폴더 선택').click(); await flush(); expect(controls!.request().outputDirectory).toBe('E:/One-off')
+    button('기본 폴더로 선택').click(); expect(controls!.request().outputDirectory).toBe('D:/Working')
     expect(controls!.request().albumIds).toEqual([1, 2])
 })
 it('supports mobile classification without sending or exposing PC paths', async () => {
@@ -31,7 +31,7 @@ it('supports mobile classification without sending or exposing PC paths', async 
     document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
     expect(controls!.request()).toEqual({ albumIds: [1] })
     expect(document.querySelector('.sbe-output-path')?.textContent).toBe('PC에서 설정한 작업 폴더')
-    expect(button('이번 출력 폴더 선택').parentElement!.hidden).toBe(true)
+    expect(button('폴더 선택').parentElement!.hidden).toBe(true)
 })
 it('keeps entered tags and selected albums when language changes', async () => {
     setup(); await flush()

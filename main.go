@@ -37,7 +37,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer closeAll()
-	app := application.New(application.Options{
+	appOptions := application.Options{
 		Name:        "Asterodia",
 		Description: "미디어 다운로드 및 로컬 라이브러리 관리",
 		Services:    services,
@@ -52,7 +52,13 @@ func main() {
 		Windows: application.WindowsOptions{
 			WebviewUserDataPath: filepath.Join(paths.Cache, "webview"),
 		},
-	})
+	}
+	stopProfile, err := configureDevProfile(&appOptions)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer stopProfile()
+	app := application.New(appOptions)
 	provider, err := update.NewProvider("", nil)
 	if err != nil {
 		log.Fatal(err)
@@ -65,9 +71,8 @@ func main() {
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:          "Asterodia",
 		EnableFileDrop: true,
-		// Window sized to the golden ratio (1000 / 618 ≈ 1.618).
-		Width:  1000,
-		Height: 618,
+		Width:  1280,
+		Height: 800,
 		Mac: application.MacWindow{
 			InvisibleTitleBarHeight: 50,
 			Backdrop:                application.MacBackdropTranslucent,

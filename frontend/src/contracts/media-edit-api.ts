@@ -1,6 +1,7 @@
 import type { WebServerResult } from './webserver-api';
 import type { BatchOptions, BatchRequest, BatchResult, OutputFormat } from './conversion';
 export interface EditPrepare {
+    framePageSize?: number;
     batch?: boolean;
     quickVideo?: boolean;
     originalFrames?: boolean;
@@ -33,6 +34,8 @@ export interface EditUsage {
     outputFrames: number;
 }
 export interface EditResources {
+    cpuKnown: boolean;
+    cpuPercent: number;
     memoryKnown: boolean;
     availableRam: number;
     totalRam: number;
@@ -130,6 +133,7 @@ export interface MediaEditApi {
         index: number; count: number; time: number; duration: number; frameCount: number; image: string;
     }>>;
     frames(request: {
+        prefetch?: boolean;
         id: string;
         offset: number;
         retry?: boolean;

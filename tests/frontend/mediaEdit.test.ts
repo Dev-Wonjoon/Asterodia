@@ -9,8 +9,22 @@ const flush = async () => { for(let i=0;i<12;i++)await Promise.resolve() }
 function pendingResult<T>() { let resolve!: (value:T)=>void; const promise=new Promise<T>(done=>{resolve=done}); return {promise,resolve}; }
 const button = (label: string) => [...document.querySelectorAll('button')].find(el=>el.textContent===label)!
 function chooseFormat(value: 'gif' | 'webp' | 'trim') {
+    closeExport()
     if (document.querySelector<HTMLElement>('.sbe-format-chooser')!.hidden) button('형식 변경').click()
     button(value === 'webp' ? 'WebP로 만들기' : value === 'trim' ? '동영상 자르기' : 'GIF로 만들기').click()
+}
+function openExport() {
+    if (!document.querySelector<HTMLDialogElement>('.sbe-export-dialog')!.open) button('저장하기').click()
+}
+function closeExport() {
+    const modal = document.querySelector<HTMLDialogElement>('.sbe-export-dialog')
+    if (modal?.open) button('편집으로 돌아가기').click()
+}
+const saveButton = () => document.querySelector<HTMLButtonElement>('.sbe-export-save')!
+function saveOutput() { openExport(); saveButton().click() }
+function preparePrecisely() {
+    button('프레임 정밀 편집').click()
+    if (document.querySelector<HTMLDialogElement>('.sbe-precise-dialog')!.open) { button('선택 구간 전체 사용').click(); button('구간 프레임 불러오기').click() }
 }
 const context = {clearRect:vi.fn(),drawImage:vi.fn(),beginPath:vi.fn(),rect:vi.fn(),fill:vi.fn(),strokeRect:vi.fn(),fillRect:vi.fn()}
 function editorLayoutHarness() {
@@ -37,8 +51,9 @@ beforeEach(()=>{
     vi.stubGlobal('confirm',vi.fn(()=>true))
 })
 afterEach(()=>{instance?.destroy();instance=undefined;document.body.replaceChildren();vi.useRealTimers();vi.restoreAllMocks();vi.unstubAllGlobals()})
-async function setup(session = draft(), file?: unknown, output?: any) {
-    const api = {list:vi.fn(async()=>ok({sessions:[session],jobs:[]})),prepare:vi.fn(),create:vi.fn(async()=>ok({id:'job'})),cancel:vi.fn(async()=>ok(null)),release:vi.fn(async()=>ok(null)),frameStatus:vi.fn(async()=>ok({offset:0,count:6,state:'ready',times:[0,.03,.14,.21,.46,.55],durations:[.03,.11,.07,.25,.09,.12]}))}
+async function setup(session = draft(), file?: unknown, output?: any, extraApi?: any) {
+    const api = {list:vi.fn(async()=>ok({sessions:[session],jobs:[]})),prepare:vi.fn(),create:vi.fn(async()=>ok({id:'job',state:'completed',progress:100})),cancel:vi.fn(async()=>ok(null)),release:vi.fn(async()=>ok(null)),frameStatus:vi.fn(async()=>ok({offset:0,count:6,state:'ready',times:[0,.03,.14,.21,.46,.55],durations:[.03,.11,.07,.25,.09,.12]}))}
+    if (extraApi) Object.assign(api, extraApi)
     if (output) Object.assign(api, { outputOptions: vi.fn(async () => ok(output)) })
     const host=document.createElement('div');document.body.append(host);instance=mountMediaEditor(host,{api,file,chooseOutputDirectory: output ? async () => 'E:/One-off' : undefined});
     if (file) chooseFormat('gif')
@@ -46,6 +61,274 @@ async function setup(session = draft(), file?: unknown, output?: any) {
     if (!document.querySelector<HTMLElement>('.sbe-format-chooser')!.hidden) chooseFormat('gif')
     await flush();return api
 }
+
+it('opens export settings without submitting and restores the shared player, position, edits, and settings on Escape', async () => {
+    const api = await setup(draft(), undefined, { directory: 'D:/Working', albums: [], tags: [], hasNextPage: false, offset: 0 })
+    const player = document.querySelector('.sbe-player')!, stage = document.querySelector<HTMLElement>('.sbe-stage')!
+    const preview = document.querySelector<HTMLElement>('[aria-label="크롭·삭제 적용 미리보기"]')!
+    document.querySelector<HTMLInputElement>('[aria-label="3번 프레임 선택"]')!.click(); button('선택 프레임 삭제').click()
+    button('다음 프레임').click(); await flush()
+    const position = document.querySelector('.sbe-player .sbe-actions span')!.textContent
+    expect(stage.hidden).toBe(false); expect(preview.hidden).toBe(true)
+    button('편집 미리보기').click(); await flush()
+    expect(stage.hidden).toBe(true); expect(preview.hidden).toBe(false)
+    expect(document.querySelector('.sbe-player .sbe-actions span')!.textContent).toBe(position)
+    openExport(); await flush()
+    const modal = document.querySelector<HTMLDialogElement>('.sbe-export-dialog')!
+    expect(modal.open).toBe(true); expect(api.create).not.toHaveBeenCalled()
+    expect(modal.querySelector('.sbe-player')).toBe(player)
+    expect(document.querySelector('.sbe-main-pane .sbe-quality')).toBeNull()
+    expect(modal.querySelector('.sbe-export-options .sbe-quality')).not.toBeNull()
+    expect(document.activeElement).toBe(saveButton())
+    const tags = modal.querySelector<HTMLInputElement>('[aria-label="결과물 태그 입력"]')!
+    tags.value = '유지할 태그'
+    key(saveButton(), 'ArrowRight'); key(saveButton(), 'Delete')
+    expect(document.querySelector('.sbe-player .sbe-actions span')!.textContent).toBe(position)
+    key(saveButton(), 'Escape'); await flush()
+    expect(modal.open).toBe(false); expect(document.querySelector('.sb-editor')).not.toBeNull()
+    expect(document.querySelector('.sbe-player-home .sbe-player')).toBe(player)
+    expect(document.activeElement).toBe(button('저장하기'))
+    openExport(); expect(tags.value).toBe('유지할 태그')
+    saveButton().click(); await flush()
+    expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ deleted: [2], tagNames: ['유지할 태그'] }))
+})
+
+it('toggles editor playback with Space from the canvas, frame rows, and buttons without repeating', async () => {
+    vi.useFakeTimers()
+    const api = await setup()
+    const stage = document.querySelector<HTMLElement>('.sbe-stage')!
+    stage.focus()
+    expect(key(stage, ' ', { code: 'Space' }).defaultPrevented).toBe(true)
+    await flush()
+    expect(button('재생 멈추기')).toBeDefined()
+    expect(key(stage, ' ', { code: 'Space', repeat: true }).defaultPrevented).toBe(true)
+    expect(button('재생 멈추기')).toBeDefined()
+    expect(key(button('원본·크롭 편집'), ' ', { code: 'Space' }).defaultPrevented).toBe(true)
+    expect(button('재생')).toBeDefined()
+    const row = document.querySelector<HTMLButtonElement>('.sbe-frame button')!
+    row.focus()
+    expect(key(row, ' ', { code: 'Space' }).defaultPrevented).toBe(true)
+    await flush()
+    expect(button('재생 멈추기')).toBeDefined()
+    key(row, ' ', { code: 'Space' })
+    button('편집 미리보기').click()
+    const preview = document.querySelector<HTMLElement>('[aria-label="크롭·삭제 적용 미리보기"]')!
+    expect(key(preview, ' ', { code: 'Space' }).defaultPrevented).toBe(true)
+    await flush()
+    expect(button('재생 멈추기')).toBeDefined()
+    key(preview, ' ', { code: 'Space' })
+    expect(api.create).not.toHaveBeenCalled()
+})
+
+it('shows shortcut hints on playback controls and preserves them when playback labels change', async () => {
+    vi.useFakeTimers()
+    await setup()
+    const play = button('재생'), previous = button('이전 프레임'), next = button('다음 프레임')
+    expect(play.getAttribute('data-shortcut')).toBe('Space')
+    expect(previous.getAttribute('data-shortcut')).toBe('←')
+    expect(next.getAttribute('data-shortcut')).toBe('→')
+    expect(play.title).toContain('Space')
+    key(document.querySelector('.sbe-stage')!, ' ', { code: 'Space' }); await flush()
+    expect(play.textContent).toBe('재생 멈추기'); expect(play.getAttribute('data-shortcut')).toBe('Space')
+    play.click()
+    expect(play.textContent).toBe('재생'); expect(play.getAttribute('data-shortcut')).toBe('Space')
+})
+
+it('offers crop application beside saving and preserves apply, undo, and redo before export', async () => {
+    const api = await setup()
+    const width = [...document.querySelectorAll('label')].find(el => el.firstChild?.textContent === '너비')!.querySelector('input')!
+    width.value = '80'; width.dispatchEvent(new Event('change'))
+    const notice = document.querySelector<HTMLElement>('.sbe-save-crop-notice')!
+    expect(notice.hidden).toBe(false); expect(notice.textContent).toContain('크롭 변경 미적용')
+    expect(notice.parentElement?.classList.contains('sbe-heading-actions')).toBe(true)
+    expect(document.querySelector('.sbe-edit-summary')!.textContent).toContain('160×120px')
+    openExport()
+    expect(notice.parentElement?.classList.contains('sbe-export-footer')).toBe(true)
+    expect(saveButton().disabled).toBe(true)
+    expect(saveButton().getAttribute('aria-describedby')).toBe(notice.id)
+    expect(document.activeElement).toBe(notice.querySelector('button'))
+    saveButton().click(); expect(api.create).not.toHaveBeenCalled()
+    notice.querySelector('button')!.click(); await flush()
+    expect(notice.hidden).toBe(true); expect(saveButton().disabled).toBe(false)
+    expect(document.querySelector('.sbe-edit-summary')!.textContent).toContain('80×120px')
+    expect(api.create).not.toHaveBeenCalled()
+    closeExport(); button('실행 취소').click()
+    expect(notice.hidden).toBe(false)
+    button('다시 실행').click(); expect(notice.hidden).toBe(true)
+    saveOutput(); await flush()
+    expect(api.create).toHaveBeenCalledOnce()
+    expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ crop: { x: 0, y: 0, width: 80, height: 120 } }))
+})
+
+it('summarizes retained variable-duration frames using timing metadata instead of the nominal FPS', async () => {
+    const timing = pendingResult<any>()
+    const session = { ...draft(), frameCount: 4, options: { ...draft().options, nativeVideo: true, fps: 1000, start: 5, end: 5.6 } }
+    const frameStatus = vi.fn(() => timing.promise)
+    const api = await setup(session, undefined, undefined, { frameStatus })
+    const summary = document.querySelector('.sbe-edit-summary')!
+    expect(summary.textContent).toContain('남긴 프레임 4장 · 길이 확인 중…')
+    timing.resolve(ok({ offset: 0, count: 4, state: 'ready', times: [5, 5.04, 5.19, 5.25], durations: [.04, .15, .06, .35] })); await flush()
+    expect(summary.textContent).toBe('남긴 프레임 4장 · 길이 0.60초 · 160×120px')
+    document.querySelector<HTMLInputElement>('[aria-label="2번 프레임 선택"]')!.click(); button('선택 프레임 삭제').click()
+    expect(summary.textContent).toBe('남긴 프레임 3장 · 길이 0.45초 · 160×120px')
+    expect(frameStatus).toHaveBeenCalledOnce()
+    expect(api.prepare).not.toHaveBeenCalled()
+})
+
+it('preserves input, frame checkbox, slider, tab, and shortcut guide controls when Space is pressed in the editor', async () => {
+    await setup()
+    const click = vi.spyOn(button('재생'), 'click')
+    const targets = [
+        document.querySelector('.sbe-frame input')!,
+        document.querySelector('.sbe-fields input[type="number"]')!,
+        document.querySelector('.sbe-player input[type="range"]')!,
+        document.querySelector('.sbe-edit-tools summary')!,
+        document.querySelector('[role="tab"]')!,
+    ]
+    for (const target of targets) expect(key(target, ' ', { code: 'Space' }).defaultPrevented).toBe(false)
+    const stage = document.querySelector('.sbe-stage')!
+    for (const options of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+        expect(key(stage, ' ', { code: 'Space', ...options }).defaultPrevented).toBe(false)
+    }
+    button('단축키 안내').click()
+    expect(key(shortcutHelp(), ' ', { code: 'Space' }).defaultPrevented).toBe(false)
+    expect(click).not.toHaveBeenCalled()
+})
+
+it('toggles export playback with Space from the focused save button without exporting or repeating', async () => {
+    vi.useFakeTimers()
+    const api = await setup()
+    openExport()
+    const save = saveButton()
+    expect(document.activeElement).toBe(save)
+    expect(key(save, ' ', { code: 'Space' }).defaultPrevented).toBe(true)
+    await flush()
+    expect(button('재생 멈추기')).toBeDefined()
+    expect(key(save, ' ', { code: 'Space', repeat: true }).defaultPrevented).toBe(true)
+    expect(button('재생 멈추기')).toBeDefined()
+    expect(key(save, ' ', { code: 'Space' }).defaultPrevented).toBe(true)
+    await flush()
+    expect(button('재생')).toBeDefined()
+    expect(api.create).not.toHaveBeenCalled()
+    key(save, 'Escape'); await flush()
+    expect(key(document.querySelector('.sbe-stage')!, ' ', { code: 'Space' }).defaultPrevented).toBe(true)
+    await flush()
+    expect(button('재생 멈추기')).toBeDefined()
+})
+
+it('preserves native input and disclosure controls, modifiers, and composition when Space is pressed in export settings', async () => {
+    const api = await setup()
+    openExport()
+    const modal = document.querySelector<HTMLDialogElement>('.sbe-export-dialog')!
+    const play = button('재생'), click = vi.spyOn(play, 'click')
+    const inputs = [...modal.querySelectorAll('input, select, summary')]
+    expect(inputs.length).toBeGreaterThan(0)
+    const editable = document.createElement('div'); editable.contentEditable = 'true'; modal.append(editable)
+    for (const target of [...inputs, editable]) {
+        expect(key(target, ' ', { code: 'Space' }).defaultPrevented).toBe(false)
+    }
+    for (const options of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+        expect(key(saveButton(), ' ', { code: 'Space', ...options }).defaultPrevented).toBe(false)
+    }
+    expect(click).not.toHaveBeenCalled()
+    expect(api.create).not.toHaveBeenCalled()
+})
+
+it('tracks only the current export from submission through queueing, conversion, verification, publishing, and completion', async () => {
+    vi.useFakeTimers()
+    const api = await setup(), request = pendingResult<any>()
+    const job = { id: 'own-export', sessionId: draft().id, options: { kind: 'gif', sessionId: draft().id }, state: 'pending', progress: 0, createdAt: 1 }
+    api.create.mockImplementationOnce(() => request.promise)
+    openExport(); const save = saveButton(), progress = document.querySelector<HTMLProgressElement>('.sbe-export-status progress')!
+    save.click(); save.click()
+    expect(save.disabled).toBe(true); expect(api.create).toHaveBeenCalledOnce()
+    expect(save.classList.contains('sbe-primary')).toBe(true)
+    expect(save.textContent).toBe('저장 준비 중…'); expect(progress.hasAttribute('value')).toBe(false)
+    const unrelated = { ...job, id: 'other-export', sessionId: 'another-session', state: 'running', progress: 95 }
+    api.list.mockResolvedValue(ok({ sessions: [draft()], jobs: [job, unrelated] }))
+    request.resolve(ok(job)); await flush()
+    expect(save.disabled).toBe(true); expect(save.textContent).toBe('저장 대기 중…')
+    expect(progress.hasAttribute('value')).toBe(false)
+    closeExport(); openExport(); expect(save.disabled).toBe(true)
+    for (const [state, value] of [['running', 42], ['verifying', 100], ['publishing', 100]] as const) {
+        api.list.mockResolvedValue(ok({ sessions: [draft()], jobs: [{ ...job, state, progress: value }, unrelated] }))
+        await vi.advanceTimersByTimeAsync(2000)
+        expect(save.disabled).toBe(true); expect(progress.value).toBe(Math.min(99, value))
+    }
+    api.list.mockResolvedValue(ok({ sessions: [draft()], jobs: [{ ...job, state: 'completed', progress: 100, resultFileId: 17 }, unrelated] }))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(save.disabled).toBe(false); expect(progress.value).toBe(100)
+    expect(progress.parentElement!.textContent).toContain('저장 완료')
+    const result = [...document.querySelectorAll<HTMLButtonElement>('.sbe-export-actions button')].find(el => el.textContent === '결과 보기')!
+    expect(result.hidden).toBe(false)
+    expect(result.classList.contains('sbe-primary')).toBe(true)
+    expect(save.classList.contains('sbe-primary')).toBe(false)
+    expect(save.textContent).toBe('다시 저장')
+    result.click(); await flush()
+    expect(document.querySelector<HTMLDialogElement>('.sbe-export-dialog')!.open).toBe(false)
+    expect(document.querySelector('.sbe-result img')?.getAttribute('src')).toBe('/edit-assets/jobs/own-export')
+})
+
+it('labels a completed WebP export as Save again and restores the save action while the next export is queued', async () => {
+    const api = await setup()
+    openExport()
+    const format = document.querySelector<HTMLSelectElement>('.sbe-export-options select')!
+    format.value = 'webp'; format.dispatchEvent(new Event('change'))
+    const completed = { id: 'first-webp', sessionId: draft().id, options: { kind: 'webp' }, state: 'completed', progress: 100, resultFileId: 17, createdAt: 1 }
+    api.create.mockResolvedValueOnce(ok(completed))
+    api.list.mockResolvedValue(ok({ sessions: [draft()], jobs: [completed] }))
+    const save = saveButton()
+    expect(save.textContent).toBe('WebP 저장')
+    save.click(); await flush()
+    const result = [...document.querySelectorAll<HTMLButtonElement>('.sbe-export-actions button')].find(el => el.textContent === '결과 보기')!
+    expect(save.textContent).toBe('다시 저장'); expect(save.disabled).toBe(false)
+    expect(result.hidden).toBe(false); expect(result.classList.contains('sbe-primary')).toBe(true)
+    closeExport(); openExport()
+    expect(save.textContent).toBe('다시 저장')
+    const next = { ...completed, id: 'next-webp', state: 'pending', progress: 0, resultFileId: undefined, createdAt: 2 }
+    api.create.mockResolvedValueOnce(ok(next))
+    api.list.mockResolvedValue(ok({ sessions: [draft()], jobs: [completed, next] }))
+    save.click(); await flush()
+    expect(api.create).toHaveBeenCalledTimes(2)
+    expect(save.textContent).toBe('저장 대기 중…'); expect(save.disabled).toBe(true)
+    expect(save.classList.contains('sbe-primary')).toBe(true)
+    expect(result.hidden).toBe(true); expect(result.classList.contains('sbe-primary')).toBe(false)
+})
+
+it('keeps export errors beside the save control and allows retry after request and encoding failures', async () => {
+    vi.useFakeTimers()
+    const api = await setup()
+    api.create.mockRejectedValueOnce(new Error('연결 끊김'))
+    saveOutput(); await flush()
+    expect(saveButton().disabled).toBe(false)
+    expect(document.querySelector('.sbe-export-status')!.textContent).toContain('연결 끊김')
+    const job = { id: 'failed-export', sessionId: draft().id, options: { kind: 'gif' }, state: 'running', progress: 30, createdAt: 1 }
+    api.create.mockResolvedValueOnce(ok(job)); api.list.mockResolvedValue(ok({ sessions: [draft()], jobs: [job] }))
+    saveButton().click(); await flush(); expect(saveButton().disabled).toBe(true)
+    api.list.mockResolvedValue(ok({ sessions: [draft()], jobs: [{ ...job, state: 'failed', error: '인코더 오류' }] }))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(saveButton().disabled).toBe(false)
+    expect(document.querySelector('.sbe-export-status')!.textContent).toContain('인코더 오류')
+    expect(document.querySelector<HTMLProgressElement>('.sbe-export-status progress')!.hidden).toBe(true)
+})
+
+it('keeps actual encoding previews separate and marks them stale when export settings change', async () => {
+    const api = await setup(); openExport()
+    const sample = { id: 'quality-preview', sessionId: draft().id, options: { kind: 'gif' }, preview: true, state: 'completed', progress: 100, createdAt: 1 }
+    api.create.mockResolvedValueOnce(ok(sample)); api.list.mockResolvedValue(ok({ sessions: [draft()], jobs: [sample] }))
+    button('저장 화질 확인 · 최대 2초').click(); await flush()
+    const actual = document.querySelector<HTMLElement>('.sbe-sample-result')!, preview = document.querySelector<HTMLElement>('[aria-label="크롭·삭제 적용 미리보기"]')!
+    expect(actual.hidden).toBe(false); expect(preview.hidden).toBe(true)
+    expect(document.querySelector<HTMLElement>('.sbe-sample-controls .sbe-warning')!.hidden).toBe(true)
+    const preset = document.querySelector<HTMLSelectElement>('.sbe-quality select')!
+    preset.value = 'max'; preset.dispatchEvent(new Event('change')); await flush()
+    expect(document.querySelector<HTMLElement>('.sbe-sample-controls .sbe-warning')!.hidden).toBe(false)
+    expect(document.querySelector('.sbe-sample-controls')!.textContent).toContain('이전 설정의 화질 결과')
+    button('편집 미리보기').click(); expect(actual.hidden).toBe(true); expect(preview.hidden).toBe(false)
+    const format = document.querySelector<HTMLSelectElement>('.sbe-export-options select')!
+    format.value = 'webp'; format.dispatchEvent(new Event('change')); saveButton().click(); await flush()
+    expect(api.create).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'webp', preview: false }))
+})
 
 it('keeps edits and output settings mounted while navigating accessible editor tabs', async () => {
     const api = await setup(draft(), undefined, { directory: 'D:/Working', albums: [{ id: 9, title: '앨범' }], tags: [], hasNextPage: false, offset: 0 })
@@ -70,7 +353,7 @@ it('keeps edits and output settings mounted while navigating accessible editor t
     expect(document.activeElement).toBe(tabs[0]); expect(panel.hidden).toBe(false)
     expect(document.querySelector('.sbe-stage')).toBe(stage); expect(tags.isConnected).toBe(true)
     expect(tags.value).toBe('보존할 태그'); expect(album.checked).toBe(true); expect(pane.scrollTop).toBe(400)
-    button('GIF 저장').click(); await flush()
+    saveOutput(); await flush()
     expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ deleted: [2], tagNames: ['보존할 태그'], albumIds: [9] }))
     expect(tabs[0].getAttribute('aria-selected')).toBe('true')
 })
@@ -80,10 +363,10 @@ it('disables preview creation from submission through queueing and shows real pr
     const api = await setup(), request = pendingResult<any>()
     const job = { id: 'sample-job', sessionId: draft().id, options: { kind: 'gif', sessionId: draft().id }, preview: true, state: 'pending', progress: 0, createdAt: 1, error: '' }
     api.create.mockImplementationOnce(() => request.promise)
-    const sample = button('미리보기 만들기'), progress = document.querySelector<HTMLProgressElement>('.sbe-sample-status progress')!
+    const sample = button('저장 화질 확인 · 최대 2초'), progress = document.querySelector<HTMLProgressElement>('.sbe-sample-status progress')!
     expect(progress.parentElement!.hidden).toBe(true)
     sample.click()
-    expect(sample.disabled).toBe(true); expect(sample.textContent).toBe('미리보기 대기 중…')
+    expect(sample.disabled).toBe(true); expect(sample.textContent).toBe('화질 확인 대기 중…')
     expect(progress.hasAttribute('value')).toBe(false)
     sample.click(); expect(api.create).toHaveBeenCalledOnce()
     api.list.mockResolvedValue(ok({ sessions: [draft()], jobs: [job] })); request.resolve(ok(job)); await flush()
@@ -93,11 +376,11 @@ it('disables preview creation from submission through queueing and shows real pr
     expect(sample.disabled).toBe(true)
     api.list.mockResolvedValue(ok({ sessions: [draft()], jobs: [{ ...job, state: 'running', progress: 42 }] }))
     await vi.advanceTimersByTimeAsync(2000)
-    expect(sample.textContent).toBe('미리보기 만드는 중…'); expect(progress.value).toBe(42)
+    expect(sample.textContent).toBe('화질 확인 중…'); expect(progress.value).toBe(42)
     expect(progress.parentElement!.textContent).toContain('42%'); expect(sample.disabled).toBe(true)
     api.list.mockResolvedValue(ok({ sessions: [draft()], jobs: [{ ...job, state: 'completed', progress: 100 }] }))
     await vi.advanceTimersByTimeAsync(2000)
-    expect(sample.textContent).toBe('미리보기 다시 만들기'); expect(sample.disabled).toBe(false); expect(progress.value).toBe(100)
+    expect(sample.textContent).toBe('저장 화질 다시 확인'); expect(sample.disabled).toBe(false); expect(progress.value).toBe(100)
     const image = document.querySelector<HTMLImageElement>('.sbe-sample-result img')!
     expect(image.getAttribute('src')).toBe('/edit-assets/jobs/sample-job')
     expect(image.closest<HTMLElement>('[role="tabpanel"]')!.hidden).toBe(false)
@@ -106,29 +389,29 @@ it('disables preview creation from submission through queueing and shows real pr
 
 it('allows preview retry after request errors and failed or cancelled jobs', async () => {
     vi.useFakeTimers()
-    const api = await setup(), sample = button('미리보기 만들기')
+    const api = await setup(), sample = button('저장 화질 확인 · 최대 2초')
     api.create.mockRejectedValueOnce(new Error('연결 끊김'))
     sample.click(); await flush()
-    expect(sample.disabled).toBe(false); expect(sample.textContent).toBe('미리보기 다시 시도')
+    expect(sample.disabled).toBe(false); expect(sample.textContent).toBe('저장 화질 확인 재시도')
     expect(document.querySelector('.sbe-sample-status')!.textContent).toContain('연결 끊김')
     const job = { id: 'retry-job', sessionId: draft().id, options: { kind: 'gif', sessionId: draft().id }, preview: true, state: 'pending', progress: 0, error: '', createdAt: 1 }
     api.create.mockResolvedValueOnce(ok(job)); api.list.mockResolvedValue(ok({ sessions: [draft()], jobs: [job] }))
     sample.click(); await flush(); expect(sample.disabled).toBe(true)
     api.list.mockResolvedValue(ok({ sessions: [draft()], jobs: [{ ...job, state: 'failed', error: '인코더 오류' }] }))
     await vi.advanceTimersByTimeAsync(2000)
-    expect(sample.disabled).toBe(false); expect(sample.textContent).toBe('미리보기 다시 시도')
+    expect(sample.disabled).toBe(false); expect(sample.textContent).toBe('저장 화질 확인 재시도')
     expect(document.querySelector('.sbe-sample-status')!.textContent).toContain('인코더 오류')
     expect(document.querySelector<HTMLProgressElement>('.sbe-sample-status progress')!.hidden).toBe(true)
     api.list.mockResolvedValue(ok({ sessions: [draft()], jobs: [{ ...job, state: 'cancelled' }] }))
     await vi.advanceTimersByTimeAsync(2000)
-    expect(sample.disabled).toBe(false); expect(sample.textContent).toBe('미리보기 다시 시도')
+    expect(sample.disabled).toBe(false); expect(sample.textContent).toBe('저장 화질 확인 재시도')
 })
 
 it('shows active export counts without moving away from edits and opens drafts in Edit', async () => {
     const api = await setup()
     const job = { id: 'export-job', sessionId: draft().id, options: { kind: 'gif' }, state: 'running', progress: 31, createdAt: 1 }
     api.list.mockResolvedValue(ok({ sessions: [draft()], jobs: [job] }))
-    button('GIF 저장').click(); await flush()
+    saveOutput(); await flush()
     expect(button('편집').getAttribute('aria-selected')).toBe('true')
     button('출력 작업 · 진행 1').click()
     expect(document.querySelector('[role="tabpanel"]:not([hidden])')!.textContent).toContain('31%')
@@ -136,16 +419,16 @@ it('shows active export counts without moving away from edits and opens drafts i
     // Reopening a draft asks for a format, then returns to its mounted editor.
     chooseFormat('webp'); await flush()
     expect(button('편집').getAttribute('aria-selected')).toBe('true')
-    expect(button('WebP 저장').disabled).toBe(false)
+    expect(saveButton().disabled).toBe(false)
 })
 
 it('passes the physical output folder and logical album/tag choices only to final exports', async () => {
     const api = await setup(draft(), undefined, { directory: 'D:/Working', albums: [{ id: 9, title: '결과 앨범' }], tags: [], hasNextPage: false, offset: 0 })
     document.querySelector<HTMLInputElement>('input[data-album-id="9"]')!.click()
     document.querySelector<HTMLInputElement>('[aria-label="결과물 태그 입력"]')!.value = '새 태그'
-    button('GIF 저장').click(); await flush()
+    saveOutput(); await flush()
     expect(api.create).toHaveBeenLastCalledWith(expect.objectContaining({ outputDirectory: 'D:/Working', albumIds: [9], tagNames: ['새 태그'], preview: false }))
-    api.create.mockClear(); button('미리보기 만들기').click(); await flush()
+    api.create.mockClear(); button('저장 화질 확인 · 최대 2초').click(); await flush()
     expect(api.create).toHaveBeenLastCalledWith(expect.objectContaining({ preview: true }))
     expect(api.create.mock.calls[0][0]).not.toHaveProperty('outputDirectory')
     expect(api.create.mock.calls[0][0]).not.toHaveProperty('albumIds')
@@ -189,7 +472,7 @@ it('selects a small overview interval and prepares only that interval on demand'
     document.querySelectorAll<HTMLButtonElement>('.sbe-overview-frame')[6].click();await flush()
     expect(source.currentTime).toBe(600)
     expect(api.prepare).not.toHaveBeenCalled()
-    button('프레임 정밀 편집').click();await flush()
+    preparePrecisely();await flush()
     const request=api.prepare.mock.calls[0][0]
     expect(request).toMatchObject({fileId:1,start:600,fullSource:false,originalFrames:true})
     expect(request.end-request.start).toBeCloseTo(1000/30,2)
@@ -197,41 +480,54 @@ it('selects a small overview interval and prepares only that interval on demand'
     remaining.resolve(ok({index:11,count:12,time:1100,duration:1200,frameCount:36000,image:'data:image/jpeg;base64,/9j/'}));await flush()
     expect(api.overview).toHaveBeenCalledTimes(2)
 })
-it('separates available RAM and disk from estimates and keeps unavailable readings distinct from zero',async()=>{
+it('shows only current CPU and RAM meters in the footer and keeps unavailable readings distinct from zero',async()=>{
     vi.useFakeTimers()
-    const api=await setup()
-    const resources=vi.fn(async()=>ok({memoryKnown:true,availableRam:10.81*1024**3,totalRam:31.10*1024**3,estimateKnown:true,lowRam:106*1024**2,highRam:286*1024**2,basis:'sampled',diskKnown:true,diskAvailable:133.31*1024**3,diskEstimateKnown:true,diskEstimate:26*1024**2,note:'미리보기 실측을 반영했습니다.',pressure:false,live:{known:false}}))
-    Object.assign(api,{resources})
+    const reading={cpuKnown:true,cpuPercent:23.5,memoryKnown:true,availableRam:10.81*1024**3,totalRam:31.10*1024**3,estimateKnown:true,lowRam:106*1024**2,highRam:286*1024**2,basis:'sampled',diskKnown:true,diskAvailable:133.31*1024**3,diskEstimateKnown:true,diskEstimate:26*1024**2,note:'미리보기 실측을 반영했습니다.',pressure:false,live:{known:false}}
+    const resources=vi.fn(async()=>ok(reading))
+    await setup(draft(),undefined,undefined,{resources})
     await vi.advanceTimersByTimeAsync(450);await flush()
-    const box=document.querySelector<HTMLElement>('[aria-label="처리 PC 자원"]')!
-    const memory=box.querySelector<HTMLElement>('[aria-label="메모리 · RAM"]')!,disk=box.querySelector<HTMLElement>('[aria-label="저장 공간"]')!
-    expect(memory.querySelector('strong')?.textContent).toBe('10.81')
-    expect(memory.textContent).toContain('전체 31.10 GiB')
-    expect(memory.querySelector('dd')?.textContent).toBe('106–286 MiB')
-    expect(disk.querySelector('strong')?.textContent).toBe('133.31')
-    expect(disk.querySelector('dd')?.textContent).toBe('26 MiB')
-    expect(box.querySelector('.sbe-resource-badge')?.textContent).toBe('미리보기 실측 반영')
-    expect(box.querySelector('.sbe-resource-warning')).toBeNull()
-    resources.mockResolvedValue(ok({memoryKnown:false,availableRam:0,totalRam:0,estimateKnown:false,lowRam:0,highRam:0,basis:'calculated',diskKnown:false,diskAvailable:0,diskEstimateKnown:false,diskEstimate:0,note:'정보 확인 중',pressure:false,live:{known:false}}))
+    openExport()
+    const box=document.querySelector<HTMLElement>('.sbe-resource-strip')!
+    const cpu=box.querySelector<HTMLMeterElement>('[aria-label="CPU 사용률"]')!,ram=box.querySelector<HTMLMeterElement>('[aria-label="RAM 사용률"]')!
+    expect(box.parentElement?.classList.contains('sbe-export-footer')).toBe(true)
+    expect(box.nextElementSibling?.classList.contains('sbe-export-actions')).toBe(true)
+    expect(document.querySelector('.sbe-export-options .sbe-resource-strip')).toBeNull()
+    expect(box.querySelectorAll('meter')).toHaveLength(2)
+    expect(cpu.value).toBeCloseTo(.235);expect(box.querySelector('.sbe-resource-cpu')?.textContent).toContain('23.5%')
+    expect(ram.value).toBeCloseTo((31.10-10.81)/31.10)
+    expect(box.querySelector('.sbe-resource-memory')?.textContent).toContain('20.29 GiB / 31.10 GiB')
+    expect(box.textContent).not.toMatch(/처리 PC 자원|저장 공간|추정|실측/)
+    expect(box.querySelector('h3,summary,.sbe-resource-live')).toBeNull()
+    resources.mockResolvedValue(ok({...reading,cpuKnown:false,cpuPercent:0,memoryKnown:false,availableRam:0,totalRam:0}))
     await vi.advanceTimersByTimeAsync(2100);await flush()
-    expect(box.querySelectorAll('.sbe-resource-value.is-unknown')).toHaveLength(2)
-    expect(box.textContent).not.toContain('0 B')
-    expect(box.textContent).toContain('추정 불가');expect(box.textContent).toContain('화질 확인 후 추정')
-    expect(box.querySelector('.sbe-resource-badge')).toBeNull()
+    expect(box.querySelectorAll('.sbe-resource-meter.is-unknown')).toHaveLength(2)
+    expect(cpu.hidden).toBe(true);expect(ram.hidden).toBe(true)
+    expect(cpu.hasAttribute('value')).toBe(false)
+    expect(box.textContent).not.toMatch(/0 B|0\.0%/)
+    expect(box.textContent).toContain('확인 불가')
 })
-it('emphasizes RAM pressure and preserves live encoder readings without blocking save',async()=>{
+it('distinguishes idle CPU from unavailable readings and recovers resource meters without blocking save',async()=>{
     vi.useFakeTimers()
-    const api=await setup()
-    Object.assign(api,{resources:vi.fn(async()=>ok({memoryKnown:true,availableRam:100*1024**2,totalRam:8*1024**3,estimateKnown:true,lowRam:106*1024**2,highRam:286*1024**2,basis:'calculated',diskKnown:true,diskAvailable:20*1024**3,diskEstimateKnown:false,pressure:true,live:{known:true,currentBytes:48*1024**2,observedPeakBytes:64*1024**2}}))})
+    const reading={cpuKnown:true,cpuPercent:0,memoryKnown:true,availableRam:100*1024**2,totalRam:8*1024**3,estimateKnown:true,lowRam:106*1024**2,highRam:286*1024**2,basis:'calculated',diskKnown:true,diskAvailable:20*1024**3,diskEstimateKnown:false,pressure:true,live:{known:true,currentBytes:48*1024**2,observedPeakBytes:64*1024**2}}
+    const resources=vi.fn(async()=>ok(reading))
+    await setup(draft(),undefined,undefined,{resources})
     await vi.advanceTimersByTimeAsync(450);await flush()
-    const box=document.querySelector<HTMLElement>('[aria-label="처리 PC 자원"]')!
-    expect(box.querySelector('.sbe-resource-memory')?.classList.contains('is-warning')).toBe(true)
-    expect(box.querySelector('.sbe-resource-warning')?.textContent).toContain('메모리 여유 부족 예상')
-    expect(box.querySelector('.sbe-resource-warning')?.textContent).toContain('그대로 실행할 수도 있습니다.')
-    expect(box.querySelector('.sbe-resource-live')?.textContent).toContain('48 MiB')
-    expect(box.querySelector('.sbe-resource-live')?.textContent).toContain('관측 최대 64 MiB')
-    expect(box.querySelector('.sbe-resource-badge')?.textContent).toBe('계산 추정')
-    expect(button('GIF 저장').disabled).toBe(false)
+    const box=document.querySelector<HTMLElement>('.sbe-resource-strip')!
+    const cpu=box.querySelector<HTMLMeterElement>('[aria-label="CPU 사용률"]')!,ram=box.querySelector<HTMLMeterElement>('[aria-label="RAM 사용률"]')!
+    expect(cpu.hidden).toBe(false);expect(cpu.value).toBe(0)
+    expect(box.querySelector('.sbe-resource-cpu')?.textContent).toContain('0.0%')
+    expect(ram.value).toBeGreaterThan(ram.high)
+    expect(box.querySelector('.sbe-resource-warning,.sbe-resource-live')).toBeNull()
+    resources.mockRejectedValueOnce(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(2100);await flush()
+    expect(box.querySelectorAll('.is-unknown')).toHaveLength(2)
+    resources.mockResolvedValue(ok({...reading,cpuPercent:100,availableRam:reading.totalRam}))
+    await vi.advanceTimersByTimeAsync(2100);await flush()
+    expect(box.querySelector('[aria-label="CPU 사용률"]')).toBe(cpu)
+    expect(cpu.hidden).toBe(false);expect(cpu.value).toBe(1)
+    expect(ram.hidden).toBe(false);expect(ram.value).toBe(0)
+    expect(box.querySelector('.sbe-resource-memory')?.textContent).toContain('0 B / 8.00 GiB')
+    expect(saveButton().disabled).toBe(false)
 })
 it('keeps immutable output-frame IDs and bounds arbitrary crop coordinates',()=>{
     expect(keptFrames(6,[1,3])).toEqual([0,2,4,5])
@@ -269,7 +565,7 @@ it('clears an automatically removed draft and its saved editing state and disabl
     expect(localStorage.getItem(key)).toBeNull()
     expect(localStorage.getItem('other-setting')).toBe('keep')
     expect(document.body.textContent).toContain('오래된 편집 초안이 정리되었습니다.')
-    expect(button('GIF 저장').disabled).toBe(true)
+    expect(saveButton().disabled).toBe(true)
     expect(button('같은 설정으로 다시 실행').disabled).toBe(true)
     expect(api.release).not.toHaveBeenCalled()
 })
@@ -288,7 +584,7 @@ it('shows the original video immediately and prepares only a selected interval f
     const start=[...document.querySelectorAll('label')].find(el=>el.firstChild?.textContent==='시작 시간(초)')!
     expect(start.hidden).toBe(true)
     expect(api.prepare).not.toHaveBeenCalled()
-    button('프레임 정밀 편집').click();await flush()
+    preparePrecisely();await flush()
     expect(api.prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({fileId:1,originalFrames:true,fullSource:false,start:0,end:120,kind:'gif'}))
     expect(video.hidden).toBe(false)
     expect(document.body.textContent).toContain('선택 구간')
@@ -313,7 +609,7 @@ it('uses original video timestamps for frame seeking and saving a kept range',as
     expect(document.querySelector<HTMLVideoElement>('video')!.currentTime).toBe(.03)
     const range=document.querySelector<HTMLElement>('[aria-label="남길 구간"]')!
     expect(range).not.toBeNull()
-    button('GIF 저장').click();await flush()
+    saveOutput();await flush()
     expect(api.create).toHaveBeenCalledWith(expect.objectContaining({rangeStart:0,rangeEnd:6}))
 })
 it('sends the selected frame deletions and crop, with undo and redo',async()=>{
@@ -321,10 +617,10 @@ it('sends the selected frame deletions and crop, with undo and redo',async()=>{
     const width=[...document.querySelectorAll('label')].find(el=>el.firstChild?.textContent==='너비')!.querySelector('input')!
     width.value='77';width.dispatchEvent(new Event('change'))
     for(const n of [2,5])document.querySelector<HTMLInputElement>(`input[aria-label="${n}번 프레임 선택"]`)!.click()
-    button('선택 프레임 삭제').click();expect(document.body.textContent).toContain('10장 중 8장 남음')
-    button('실행 취소').click();expect(document.body.textContent).toContain('10장 중 10장 남음')
-    button('다시 실행').click();expect(document.body.textContent).toContain('10장 중 8장 남음')
-    button('모든 프레임에 크롭 적용').click();button('GIF 저장').click();await flush()
+    button('선택 프레임 삭제').click();expect(document.body.textContent).toContain('남긴 프레임 8장')
+    button('실행 취소').click();expect(document.body.textContent).toContain('남긴 프레임 10장')
+    button('다시 실행').click();expect(document.body.textContent).toContain('남긴 프레임 8장')
+    button('모든 프레임에 크롭 적용').click();saveOutput();await flush()
     expect(api.create).toHaveBeenCalledOnce();expect(api.create.mock.calls[0][0]).toMatchObject({crop:{x:0,y:0,width:77,height:120},deleted:[1,4]})
 })
 it('preserves a frame and refuses deleting the entire animation',async()=>{
@@ -332,7 +628,7 @@ it('preserves a frame and refuses deleting the entire animation',async()=>{
     const to=[...document.querySelectorAll('label')].find(el=>el.firstChild?.textContent==='선택 끝 번호')!.querySelector('input')!
     to.value='10';button('범위 선택').click();button('선택 프레임 삭제').click()
     expect(document.body.textContent).toContain('최소 한 프레임은 남겨야 합니다.')
-    expect(document.body.textContent).toContain('10장 중 10장 남음')
+    expect(document.body.textContent).toContain('남긴 프레임 10장')
 })
 
 it('opens a session at the top crop surface and moves focus away from the history button without scrolling',async()=>{
@@ -371,7 +667,7 @@ it('keeps the reading position when a session finishes preparing or its status r
 it('fits previews to a resized workspace without refetching frames or rebuilding the frame list',async()=>{
     const layout=editorLayoutHarness()
     const requests=vi.spyOn(Image.prototype,'src','set')
-    await setup({...draft(),width:1600,height:1200})
+    await setup({...draft(),width:1600,height:1200}); await flush(); await flush()
     const stage=document.querySelector<HTMLCanvasElement>('.sbe-stage')!
     const preview=document.querySelector<HTMLCanvasElement>('[aria-label="크롭·삭제 적용 미리보기"]')!
     const body=document.querySelector<HTMLElement>('.sbe-body')!
@@ -416,10 +712,10 @@ it('preserves crop drafts, deletions, selected frames, focus and scrolling acros
     expect(width.value).toBe('119');expect(document.activeElement).toBe(width)
     expect(pane.scrollTop).toBe(250);expect(nav.scrollTop).toBe(44)
     expect(document.querySelector<HTMLInputElement>('[aria-label="4번 프레임 선택"]')!.checked).toBe(true)
-    expect(document.body.textContent).toContain('10장 중 9장 남음')
+    expect(document.body.textContent).toContain('남긴 프레임 9장')
     expect(document.body.textContent).toContain('4 / 10장')
     expect(api.list).toHaveBeenCalledOnce()
-    button('GIF 저장').click();await flush()
+    saveOutput();await flush()
     expect(api.create.mock.calls[0][0]).toMatchObject({crop:{x:0,y:0,width:120,height:120},deleted:[2]})
 })
 
@@ -451,29 +747,29 @@ it('resizes through the window listener when ResizeObserver is unavailable',asyn
 it('virtualizes numbered frames without thumbnails and keeps the current list during polling',async()=>{
     vi.useFakeTimers();const session=draft();session.frameCount=900
     const api=await setup(session)
-    expect(document.querySelectorAll('.sbe-frame')).toHaveLength(48)
+    expect(document.querySelectorAll('.sbe-frame')).toHaveLength(96)
     expect(document.querySelector('.sbe-frame img')).toBeNull();const first=document.querySelector('.sbe-frame button')
     await vi.advanceTimersByTimeAsync(2100);await flush()
     expect(api.list).toHaveBeenCalledTimes(2);expect(document.querySelector('.sbe-frame button')).toBe(first)
-    button('다음 48장').click();expect(document.querySelector('input[aria-label="49번 프레임 선택"]')).not.toBeNull()
-    expect(document.querySelectorAll('.sbe-frame')).toHaveLength(48)
+    button('다음 96장').click();expect(document.querySelector('input[aria-label="97번 프레임 선택"]')).not.toBeNull()
+    expect(document.querySelectorAll('.sbe-frame')).toHaveLength(96)
 })
 it('uses the same request ID after an uncertain network result',async()=>{
     const api=await setup();api.create.mockRejectedValueOnce(new Error('연결 끊김'))
-    button('모든 프레임에 크롭 적용').click();button('GIF 저장').click();await flush();button('모든 프레임에 크롭 적용').click();button('GIF 저장').click();await flush()
+    button('모든 프레임에 크롭 적용').click();saveOutput();await flush();button('모든 프레임에 크롭 적용').click();saveOutput();await flush()
     expect(api.create).toHaveBeenCalledTimes(2);expect(api.create.mock.calls[0][0].requestId).toBe(api.create.mock.calls[1][0].requestId)
 })
 it('restores a local crop and deletion draft when reopening a session',async()=>{
     await setup();document.querySelector<HTMLInputElement>('input[aria-label="3번 프레임 선택"]')!.click();button('선택 프레임 삭제').click()
     instance!.destroy();document.body.replaceChildren();await setup()
-    expect(document.body.textContent).toContain('10장 중 9장 남음')
+    expect(document.body.textContent).toContain('남긴 프레임 9장')
 })
 it('does not overwrite a focused crop field when job status refreshes',async()=>{
     vi.useFakeTimers();const api=await setup()
     const width=[...document.querySelectorAll('label')].find(el=>el.firstChild?.textContent==='너비')!.querySelector('input')!
     width.focus();width.value='123';width.dispatchEvent(new Event('input'))
     await vi.advanceTimersByTimeAsync(2100);await flush();expect(width.value).toBe('123')
-    width.dispatchEvent(new Event('change'));button('모든 프레임에 크롭 적용').click();button('GIF 저장').click();await flush()
+    width.dispatchEvent(new Event('change'));button('모든 프레임에 크롭 적용').click();saveOutput();await flush()
     expect(api.create.mock.calls[0][0].crop.width).toBe(123)
 })
 it('draws a fresh crop inside the full image using mouse or touch pointer events',async()=>{
@@ -484,7 +780,7 @@ it('draws a fresh crop inside the full image using mouse or touch pointer events
     canvas.dispatchEvent(new PointerEvent('pointerdown',{pointerId:1,button:0,clientX:40,clientY:40,pointerType:'touch'}))
     canvas.dispatchEvent(new PointerEvent('pointermove',{pointerId:1,clientX:200,clientY:160,pointerType:'touch'}))
     canvas.dispatchEvent(new PointerEvent('pointerup',{pointerId:1,clientX:200,clientY:160,pointerType:'touch'}))
-    button('모든 프레임에 크롭 적용').click();button('GIF 저장').click();await flush()
+    button('모든 프레임에 크롭 적용').click();saveOutput();await flush()
     expect(api.create.mock.calls[0][0].crop).toEqual({x:20,y:20,width:80,height:60})
 })
 
@@ -501,7 +797,7 @@ function dragCrop(canvas: HTMLCanvasElement, from: [number,number], to: [number,
 }
 it('shows a 4x crop magnifier only during a left-button crop interaction and hides it immediately on release',async()=>{
     const requests=vi.spyOn(Image.prototype,'src','set')
-    await setup();const canvas=cropStage(),magnifier=document.querySelector<HTMLElement>('.sbe-magnifier')!
+    await setup(); await flush(); await flush(); const canvas=cropStage(),magnifier=document.querySelector<HTMLElement>('.sbe-magnifier')!
     const fetched=requests.mock.calls.length
     expect(magnifier.hidden).toBe(true);expect(magnifier.getAttribute('aria-hidden')).toBe('true')
     canvas.dispatchEvent(new PointerEvent('pointermove',{pointerId:1,clientX:320,clientY:120,pointerType:'mouse'}))
@@ -539,7 +835,7 @@ it.each(['draw','move','corner'])('magnifies %s operations and preserves their c
     expect(magnifier.hidden).toBe(false)
     canvas.dispatchEvent(new PointerEvent('pointerup',{pointerId:1,clientX:end[0],clientY:end[1],pointerType:'mouse'}))
     expect(magnifier.hidden).toBe(true)
-    button('모든 프레임에 크롭 적용').click();button('GIF 저장').click();await flush()
+    button('모든 프레임에 크롭 적용').click();saveOutput();await flush()
     expect(api.create.mock.calls[0][0].crop).toEqual(expected)
 })
 
@@ -574,7 +870,7 @@ it.each([
     const api=await setup(),canvas=cropStage()
     expect(button('영역 이동·크기 조절').getAttribute('aria-pressed')).toBe('true')
     dragCrop(canvas,from as [number,number],to as [number,number],pointer)
-    button('모든 프레임에 크롭 적용').click();button('GIF 저장').click();await flush()
+    button('모든 프레임에 크롭 적용').click();saveOutput();await flush()
     expect(api.create.mock.calls[0][0].crop).toEqual(crop)
 })
 it('prioritizes existing corners even in draw mode and preserves the pointer grab offset',async()=>{
@@ -586,7 +882,7 @@ it('prioritizes existing corners even in draw mode and preserves the pointer gra
     const width=[...document.querySelectorAll('label')].find(el=>el.firstChild?.textContent==='너비')!.querySelector('input')!
     expect(width.value).toBe('160')
     button('다시 실행').click();expect(width.value).toBe('150')
-    button('모든 프레임에 크롭 적용').click();button('GIF 저장').click();await flush()
+    button('모든 프레임에 크롭 적용').click();saveOutput();await flush()
     expect(api.create.mock.calls[0][0].crop).toEqual({x:0,y:0,width:150,height:110})
 })
 it.each([
@@ -597,7 +893,7 @@ it.each([
 ])('resizes only the grabbed $edge edge even when the pointer also moves along that edge',async({from,to,crop,pointer})=>{
     const api=await setup(),canvas=cropStage()
     dragCrop(canvas,from as [number,number],to as [number,number],pointer)
-    button('모든 프레임에 크롭 적용').click();button('GIF 저장').click();await flush()
+    button('모든 프레임에 크롭 적용').click();saveOutput();await flush()
     expect(api.create.mock.calls[0][0].crop).toEqual(crop)
 })
 it('keeps edge resizing in draw mode, preserves its grab offset and supports undo and redo',async()=>{
@@ -607,7 +903,7 @@ it('keeps edge resizing in draw mode, preserves its grab offset and supports und
     const width=[...document.querySelectorAll('label')].find(el=>el.firstChild?.textContent==='너비')!.querySelector('input')!
     button('실행 취소').click();expect(width.value).toBe('160')
     button('다시 실행').click();expect(width.value).toBe('150')
-    button('모든 프레임에 크롭 적용').click();button('GIF 저장').click();await flush()
+    button('모든 프레임에 크롭 적용').click();saveOutput();await flush()
     expect(api.create.mock.calls[0][0].crop).toEqual({x:0,y:0,width:150,height:120})
 })
 it('shows edge and corner resize cursors and restores the rectangle after a cancelled edge drag',async()=>{
@@ -636,15 +932,15 @@ it('moves an existing crop without redrawing and ignores outside drags in adjust
     const left=[...document.querySelectorAll('label')].find(el=>el.firstChild?.textContent==='왼쪽')!.querySelector('input')!
     expect(left.value).toBe('20')
     button('다시 실행').click();expect(left.value).toBe('40')
-    button('모든 프레임에 크롭 적용').click();button('GIF 저장').click();await flush()
+    button('모든 프레임에 크롭 적용').click();saveOutput();await flush()
     expect(api.create.mock.calls[0][0].crop).toEqual({x:40,y:25,width:80,height:60})
 })
 it('releases the save control after a missing response and keeps the request ID for retry',async()=>{
     vi.useFakeTimers();const api=await setup();api.create.mockImplementationOnce(()=>new Promise(()=>{}))
-    button('모든 프레임에 크롭 적용').click();button('GIF 저장').click();await flush();expect(button('GIF 저장').disabled).toBe(true)
+    button('모든 프레임에 크롭 적용').click();saveOutput();await flush();expect(saveButton().disabled).toBe(true)
     await vi.advanceTimersByTimeAsync(15001);await flush()
-    expect(button('GIF 저장').disabled).toBe(false);expect(document.body.textContent).toContain('요청 응답을 받지 못했습니다.')
-    button('모든 프레임에 크롭 적용').click();button('GIF 저장').click();await flush()
+    expect(saveButton().disabled).toBe(false);expect(document.body.textContent).toContain('요청 응답을 받지 못했습니다.')
+    button('모든 프레임에 크롭 적용').click();saveOutput();await flush()
     expect(api.create.mock.calls[0][0].requestId).toBe(api.create.mock.calls[1][0].requestId)
 })
 
@@ -666,9 +962,9 @@ it('switches format and quality without changing the crop or frame deletion',asy
     quality.value='91';quality.dispatchEvent(new Event('change'))
     const compression=[...document.querySelectorAll('label')].find(el=>el.firstChild?.textContent==='WebP 압축 방식')!.querySelector('select')!
     compression.value='lossless';compression.dispatchEvent(new Event('change'))
-    button('미리보기 만들기').click();await flush()
+    button('저장 화질 확인 · 최대 2초').click();await flush()
     expect(api.create.mock.calls[0][0]).toMatchObject({kind:'webp',deleted:[2],crop:{width:160,height:120},preview:true,quality:{preset:'custom',quality:91,lossless:true}})
-    expect(document.body.textContent).toContain('10장 중 9장 남음')
+    expect(document.body.textContent).toContain('남긴 프레임 9장')
 })
 
 it('sends maximum quality for both save and preview, preserving edits and separate format preferences',async()=>{
@@ -683,12 +979,12 @@ it('sends maximum quality for both save and preview, preserving edits and separa
     document.querySelector<HTMLInputElement>('input[aria-label="3번 프레임 선택"]')!.click();button('선택 프레임 삭제').click()
     preset.value='max';preset.dispatchEvent(new Event('change'))
     expect(quality.value).toBe('100');expect(quality.disabled).toBe(true)
-    button('GIF 저장').click();await flush()
+    saveOutput();await flush()
     expect(api.create.mock.calls[0][0]).toMatchObject({kind:'gif',deleted:[2],crop:{width:160,height:120},quality:{preset:'max',quality:100,effort:'normal',lossless:false}})
     chooseFormat('webp')
     expect(preset.value).toBe('balanced')
     preset.value='max';preset.dispatchEvent(new Event('change'))
-    button('미리보기 만들기').click();await flush()
+    button('저장 화질 확인 · 최대 2초').click();await flush()
     expect(api.create.mock.calls[1][0]).toMatchObject({kind:'webp',preview:true,deleted:[2],quality:{preset:'max',quality:100,lossless:false}})
     expect(JSON.parse(localStorage.getItem('asterodia-quality:webp')!)).toMatchObject({preset:'max',quality:100})
     chooseFormat('gif')
@@ -709,7 +1005,7 @@ it('keeps algorithm controls in collapsed advanced settings and remembers GIF di
     advanced.open=true;dither.value='floyd_steinberg';dither.dispatchEvent(new Event('change'))
     const preset=labelled('화질 프리셋').querySelector('select')!;preset.value='max';preset.dispatchEvent(new Event('change'))
     expect(dither.value).toBe('floyd_steinberg');expect(dither.disabled).toBe(false)
-    button('미리보기 만들기').click();await flush();button('GIF 저장').click();await flush()
+    button('저장 화질 확인 · 최대 2초').click();await flush();saveOutput();await flush()
     expect(api.create).toHaveBeenCalledTimes(2)
     for(const [request] of api.create.mock.calls)expect(request.quality).toMatchObject({preset:'max',quality:100,dither:'floyd_steinberg'})
     instance!.destroy();document.body.replaceChildren();await setup()
@@ -727,19 +1023,19 @@ it('shows simple WebP compression outside advanced settings and preserves lossle
     expect(compression.closest('details')).toBeNull();expect(optimization.closest('details')).toBe(advanced)
     expect(advanced.open).toBe(false);expect(labelled('GIF 디더링').hidden).toBe(true)
     advanced.open=true;change(optimization,'text')
-    button('미리보기 만들기').click();await flush()
+    button('저장 화질 확인 · 최대 2초').click();await flush()
     expect(api.create.mock.calls[0][0].quality).toMatchObject({lossless:false,webpPreset:'text'})
     expect(labelled('압축률').querySelector('select')!.disabled).toBe(true)
     change(compression,'lossless')
     expect(optimization.disabled).toBe(true);expect(optimization.value).toBe('text')
-    button('WebP 저장').click();await flush()
+    saveOutput();await flush()
     expect(api.create.mock.calls[1][0].quality).toMatchObject({lossless:true})
     expect(api.create.mock.calls[1][0].quality.webpPreset).toBeUndefined()
     chooseFormat('gif');expect(labelled('WebP 압축 방식').hidden).toBe(true)
     expect(labelled('GIF 디더링').querySelector('select')!.value).toBe('auto')
     chooseFormat('webp');expect(compression.value).toBe('lossless');expect(optimization.value).toBe('text')
     change(compression,'lossy');expect(optimization.disabled).toBe(false)
-    button('WebP 저장').click();await flush()
+    saveOutput();await flush()
     expect(api.create.mock.calls[2][0].quality).toMatchObject({lossless:false,webpPreset:'text'})
 })
 
@@ -769,21 +1065,21 @@ it('keeps the selected interval when seeking outside it and sends its frame boun
     const end=document.querySelector<HTMLButtonElement>('button[aria-label="남길 구간 종료 손잡이"]')!
     start.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))
     end.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}))
-    button('이전 48장').click()
+    button('이전 96장').click()
     document.querySelector<HTMLButtonElement>('button[aria-label="1번 프레임 보기"]')!.click()
-    button('GIF 저장').click();await flush()
+    saveOutput();await flush()
     expect(api.create.mock.calls[0][0]).toMatchObject({rangeStart:1,rangeEnd:9})
-    expect(document.body.textContent).toContain('10장 중 8장 남음')
+    expect(document.body.textContent).toContain('남긴 프레임 8장')
 })
 
 it('applies a crop to every frame explicitly and blocks saving a pending crop',async()=>{
     const api=await setup()
     const width=[...document.querySelectorAll('label')].find(el=>el.firstChild?.textContent==='너비')!.querySelector('input')!
     width.value='120';width.dispatchEvent(new Event('change'))
-    button('GIF 저장').click();await flush();expect(api.create).not.toHaveBeenCalled()
+    saveOutput();await flush();expect(api.create).not.toHaveBeenCalled()
     button('모든 프레임에 크롭 적용').click()
     document.querySelector<HTMLButtonElement>('button[aria-label="8번 프레임 보기"]')!.click()
-    button('GIF 저장').click();await flush()
+    saveOutput();await flush()
     expect(api.create.mock.calls[0][0].crop).toMatchObject({width:120,height:120})
 })
 
@@ -799,7 +1095,7 @@ it('keeps a huge frame list bounded and reaches its last frame by scrolling',asy
     const pane=document.querySelector<HTMLElement>('.sbe-main-pane')!;pane.scrollTop=600
     const nav=document.querySelector<HTMLElement>('.sbe-frames')!;nav.scrollTop=8000000-320;nav.dispatchEvent(new Event('scroll'))
     await vi.advanceTimersByTimeAsync(25);await flush()
-    expect(document.querySelectorAll('.sbe-frame').length).toBeLessThanOrEqual(48)
+    expect(document.querySelectorAll('.sbe-frame').length).toBeLessThanOrEqual(96)
     expect(document.querySelector('button[aria-label="100000000번 프레임 보기"]')).not.toBeNull()
     expect(pane.scrollTop).toBe(600)
 })
@@ -820,7 +1116,7 @@ it.each([true,false])('edits crops in the top surface with or without the origin
     width.value='120';width.dispatchEvent(new Event('change'))
     chooseFormat('webp')
     expect(crop.hidden).toBe(false)
-    button('모든 프레임에 크롭 적용').click();button('WebP 저장').click();await flush()
+    button('모든 프레임에 크롭 적용').click();saveOutput();await flush()
     expect(api.create.mock.calls[0][0]).toMatchObject({kind:'webp',crop:{width:120,height:120}})
 })
 it('preserves the original video while frames are preparing and in the trimming workspace',async()=>{
@@ -828,7 +1124,9 @@ it('preserves the original video while frames are preparing and in the trimming 
     await setup({...draft(),state:'preparing'},file)
     expect(document.querySelector<HTMLElement>('.sbe-crop-placeholder')!.hidden).toBe(true)
     expect(document.querySelector<HTMLElement>('.sbe-source')!.hidden).toBe(false)
-    expect(document.querySelector<HTMLElement>('.sbe-frame-aside')!.hidden).toBe(true)
+    expect(document.querySelector<HTMLElement>('.sbe-frame-aside')!.hidden).toBe(false)
+    expect(document.querySelector<HTMLElement>('.sbe-frame-preparation')!.hidden).toBe(false)
+    expect(document.querySelector<HTMLElement>('.sbe-frames')!.hidden).toBe(true)
     instance!.destroy();document.body.replaceChildren()
     await setup({...draft(),options:{...draft().options,kind:'trim'}},file)
     expect(document.querySelector<HTMLElement>('.sbe-source')!.hidden).toBe(false)
@@ -842,7 +1140,7 @@ it('preserves the original video while frames are preparing and in the trimming 
 async function setupQuickVideo(format: 'gif' | 'webp' | 'trim' = 'gif') {
     const ready={...draft(),frameCount:0,options:{...draft().options,quickVideo:true,fullSource:true,fps:1000,end:120}}
     let prepared=false
-    const api={list:vi.fn(async()=>ok({sessions:prepared?[ready]:[],jobs:[]})),prepare:vi.fn(async()=>{prepared=true;return ok(ready)}),create:vi.fn(async()=>ok({id:'quick-job'})),frames:vi.fn(),frameStatus:vi.fn(),selection:vi.fn()}
+    const api={list:vi.fn(async()=>ok({sessions:prepared?[ready]:[],jobs:[]})),prepare:vi.fn(async()=>{prepared=true;return ok(ready)}),create:vi.fn(async()=>ok({id:'quick-job',state:'completed',progress:100})),frames:vi.fn(),frameStatus:vi.fn(),selection:vi.fn()}
     const host=document.createElement('div');document.body.append(host)
     instance=mountMediaEditor(host,{api,file:{id:1,title:'긴 원본',kind:'video',duration:120,src:'/video.mp4'}})
     chooseFormat(format)
@@ -853,19 +1151,106 @@ async function setupQuickVideo(format: 'gif' | 'webp' | 'trim' = 'gif') {
 }
 it('starts a video interval edit without preparing, indexing, or requesting thumbnails',async()=>{
     const {api,video}=await setupQuickVideo()
-    expect(button('GIF 저장').disabled).toBe(false)
+    expect(saveButton().disabled).toBe(false)
     expect(document.querySelector<HTMLElement>('[aria-label="남길 구간"]')!.hidden).toBe(false)
     expect(document.querySelector<HTMLElement>('.sbe-frame-aside')!.hidden).toBe(true)
     const handle=document.querySelector<HTMLElement>('[aria-label="남길 구간 시작 손잡이"]')!
     handle.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));await flush()
     expect(video.currentTime).toBe(.001)
     expect(api.prepare).not.toHaveBeenCalled();expect(api.frames).not.toHaveBeenCalled();expect(api.frameStatus).not.toHaveBeenCalled()
-    button('GIF 저장').click();await flush()
+    saveOutput();await flush()
     expect(api.prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({quickVideo:true,fullSource:true}))
     expect(api.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({sessionId:readySessionID(),kind:'gif',trimStart:.001,trimEnd:120,rangeStart:0,rangeEnd:0,deleted:[]}))
     expect(api.selection).not.toHaveBeenCalled()
 })
 function readySessionID(){return draft().id}
+
+async function setupPagedEditor(legacy = false) {
+    const size = legacy ? 48 : 96, ready = new Set([0])
+    const session = { ...draft(), frameCount: 384, renderVersion: 2, options: { ...draft().options, end: 38.4, ...(legacy ? {} : { framePageSize: 96 }) } }
+    const page = (offset: number) => ({ offset, count: size, state: ready.has(offset) ? 'ready' : 'missing' })
+    const frames = vi.fn(async ({ offset }: any) => { ready.add(offset); return ok(page(offset)) })
+    const frameStatus = vi.fn(async ({ offset }: any) => ok(page(offset)))
+    const api = await setup(session, undefined, undefined, { frames, frameStatus })
+    await flush(); await flush(); await flush()
+    return { api, frames, frameStatus, ready, page }
+}
+
+it('starts the next 96-frame page at the halfway point and reuses cached readiness and decoded upcoming images', async () => {
+    const images = vi.spyOn(Image.prototype, 'src', 'set')
+    const { frames, frameStatus } = await setupPagedEditor()
+    expect(frames).not.toHaveBeenCalled()
+    expect(frameStatus.mock.calls.filter(([request]) => request.offset === 0)).toHaveLength(1)
+    expect(images.mock.calls.filter(([src]) => src.endsWith('/1'))).toHaveLength(1)
+    button('다음 프레임').click(); await flush(); await flush()
+    expect(images.mock.calls.filter(([src]) => src.endsWith('/1'))).toHaveLength(1)
+    document.querySelector<HTMLButtonElement>('[aria-label="48번 프레임 보기"]')!.click(); await flush(); await flush()
+    expect(frames).not.toHaveBeenCalled()
+    document.querySelector<HTMLButtonElement>('[aria-label="49번 프레임 보기"]')!.click(); await flush(); await flush()
+    expect(frames).toHaveBeenCalledExactlyOnceWith({ id: draft().id, offset: 96, prefetch: true })
+    document.querySelector<HTMLButtonElement>('[aria-label="49번 프레임 보기"]')!.click(); await flush(); await flush()
+    expect(frames).toHaveBeenCalledOnce()
+})
+
+it('keeps the playing frame visible without rebuilding the list on every frame', async () => {
+    vi.useFakeTimers()
+    await setupPagedEditor()
+    const grid = document.querySelector<HTMLElement>('.sbe-frames')!, first = grid.querySelector('.sbe-frame')
+    button('재생').click(); await vi.advanceTimersByTimeAsync(1050); await flush()
+    expect(grid.scrollTop).toBeGreaterThan(0)
+    expect(grid.querySelector('.sbe-frame')).toBe(first)
+    const current = Number(grid.querySelector('.sbe-frame.is-current')!.getAttribute('data-frame'))
+    expect(current).toBeGreaterThanOrEqual(8)
+    expect(current * 44 + 44).toBeLessThanOrEqual(grid.scrollTop + 320)
+})
+
+it('skips deleted pages when preparing ahead and stops at the retained interval end', async () => {
+    const { frames } = await setupPagedEditor()
+    const field = (label: string) => [...document.querySelectorAll('label')].find(el => el.firstChild?.textContent === label)!.querySelector('input')!
+    field('선택 시작 번호').value = '97'; field('선택 끝 번호').value = '192'
+    button('범위 선택').click(); button('선택 프레임 삭제').click()
+    document.querySelector<HTMLButtonElement>('[aria-label="49번 프레임 보기"]')!.click(); await flush(); await flush()
+    expect(frames).toHaveBeenCalledExactlyOnceWith({ id: draft().id, offset: 192, prefetch: true })
+    frames.mockClear()
+    button('다음 96장').click(); button('다음 96장').click(); button('다음 96장').click()
+    document.querySelector<HTMLButtonElement>('[aria-label="337번 프레임 보기"]')!.click(); await flush(); await flush()
+    expect(frames.mock.calls.every(([request]) => request.offset < 384)).toBe(true)
+    expect(frames.mock.calls.some(([request]) => request.prefetch)).toBe(false)
+})
+
+it('abandons an old prefetch window after seeking and reads legacy 48-frame pages for the new position', async () => {
+    const { frames, page } = await setupPagedEditor(true), old = pendingResult<any>()
+    frames.mockImplementation(async ({ offset }: any) => offset === 96 ? old.promise : ok({ ...page(offset), state: 'ready' }))
+    document.querySelector<HTMLButtonElement>('[aria-label="49번 프레임 보기"]')!.click(); await flush(); await flush()
+    expect(frames).toHaveBeenCalledWith({ id: draft().id, offset: 96, prefetch: true })
+    button('다음 96장').click(); button('다음 96장').click()
+    document.querySelector<HTMLButtonElement>('[aria-label="249번 프레임 보기"]')!.click(); await flush(); await flush()
+    old.resolve(ok({ ...page(96), state: 'ready' })); await flush(); await flush()
+    expect(frames).toHaveBeenCalledWith({ id: draft().id, offset: 240 })
+    expect(frames.mock.calls.some(([request]) => request.offset === 144)).toBe(false)
+    expect(document.querySelector('.sbe-player .sbe-actions span')!.textContent).toContain('249 / 384장')
+    expect(document.querySelector('.sbe-message')!.getAttribute('role')).toBe('status')
+})
+
+it('promotes a pending prefetch to a foreground request when seeking into that page', async () => {
+    vi.useFakeTimers()
+    const { frames, frameStatus, ready, page } = await setupPagedEditor()
+    let submitted = false
+    frames.mockImplementation(async ({ offset, prefetch }: any) => {
+        if (offset === 96) submitted = true
+        if (!prefetch) ready.add(offset)
+        return ok({ ...page(offset), state: ready.has(offset) ? 'ready' : 'pending' })
+    })
+    frameStatus.mockImplementation(async ({ offset }: any) => ok({ ...page(offset), state: offset === 96 && !ready.has(offset) ? submitted ? 'pending' : 'missing' : page(offset).state }))
+    document.querySelector<HTMLButtonElement>('[aria-label="49번 프레임 보기"]')!.click(); await flush(); await flush()
+    expect(frames).toHaveBeenCalledWith({ id: draft().id, offset: 96, prefetch: true })
+    button('다음 96장').click()
+    document.querySelector<HTMLButtonElement>('[aria-label="97번 프레임 보기"]')!.click(); await flush(); await flush()
+    expect(frames).toHaveBeenCalledWith({ id: draft().id, offset: 96 })
+    await vi.advanceTimersByTimeAsync(650); await flush()
+    expect(document.querySelector('.sbe-player .sbe-actions span')!.textContent).toContain('97 / 384장')
+    expect(document.querySelector('.sbe-message')!.getAttribute('role')).toBe('status')
+})
 
 it('shows two visible format choices before loading the video or entering the editor', async () => {
     const api = { list: vi.fn(async () => ok({ sessions: [], jobs: [] })), overview: vi.fn(), prepare: vi.fn(), create: vi.fn() }
@@ -882,14 +1267,14 @@ it('shows two visible format choices before loading the video or entering the ed
     expect(document.querySelector<HTMLElement>('.sbe-body')!.hidden).toBe(false)
     expect(document.querySelector<HTMLElement>('.sbe-format-chooser')!.hidden).toBe(true)
     expect(document.querySelector('.sbe-format-badge')?.textContent).toBe('WebP')
-    expect([...document.querySelectorAll('select')].some(node => node.querySelector('option[value="webp"]'))).toBe(false)
+    expect([...document.querySelectorAll('.sbe-main-pane select')].some(node => node.querySelector('option[value="webp"]'))).toBe(false)
     expect(api.list).toHaveBeenCalledOnce()
 })
 
 it.each(['webp', 'trim'] as const)('keeps the initial %s choice through metadata and server preparation', async format => {
     const { api } = await setupQuickVideo(format)
     expect(document.querySelector('.sbe-format-badge')?.textContent).toBe(format === 'webp' ? 'WebP' : '동영상 자르기')
-    button(format === 'webp' ? 'WebP 저장' : '잘라낸 영상 저장').click(); await flush()
+    saveOutput(); await flush()
     expect(api.create).toHaveBeenLastCalledWith(expect.objectContaining({ kind: format }))
 })
 
@@ -902,17 +1287,17 @@ it('chooses a format after opening a saved draft and can cancel a format change 
     expect(document.querySelector<HTMLElement>('.sbe-body')!.hidden).toBe(true)
     const chooser = document.querySelector<HTMLElement>('.sbe-format-chooser')!
     chooser.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    expect(chooser.hidden).toBe(true); expect(document.body.textContent).toContain('10장 중 9장 남음')
-    chooseFormat('webp'); button('WebP 저장').click(); await flush()
+    expect(chooser.hidden).toBe(true); expect(document.body.textContent).toContain('남긴 프레임 9장')
+    chooseFormat('webp'); saveOutput(); await flush()
     expect(api.create).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'webp', deleted: [2] }))
 })
 it('switches quick editing between WebP and video trimming with no frame setup',async()=>{
     const {api}=await setupQuickVideo()
     chooseFormat('webp')
-    button('WebP 저장').click();await flush()
+    saveOutput();await flush()
     expect(api.create.mock.calls[0][0]).toMatchObject({kind:'webp',trimStart:0,trimEnd:120})
     chooseFormat('trim')
-    button('잘라낸 영상 저장').click();await flush()
+    saveOutput();await flush()
     expect(api.create.mock.calls[1][0]).toMatchObject({kind:'trim',trimStart:0,trimEnd:120})
     expect(api.prepare).toHaveBeenCalledOnce();expect(api.frames).not.toHaveBeenCalled()
 })
@@ -920,24 +1305,136 @@ it('opens precise frame editing for only the selected source interval',async()=>
     const {api,video}=await setupQuickVideo()
     video.currentTime=15;button('현재 위치를 시작으로').click()
     video.currentTime=18;button('현재 위치를 종료로').click()
-    button('프레임 정밀 편집').click();await flush()
+    preparePrecisely();await flush()
     expect(api.prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({originalFrames:true,fullSource:false,start:15,end:18,kind:'gif'}))
+})
+
+it('requires an explicit precise interval and suggests ten seconds near the playhead for a long video', async () => {
+    const { api, video } = await setupQuickVideo()
+    video.currentTime = 45
+    button('프레임 정밀 편집').click()
+    const modal = document.querySelector<HTMLDialogElement>('.sbe-precise-dialog')!, inputs = modal.querySelectorAll<HTMLInputElement>('input')
+    expect(modal.open).toBe(true); expect(api.prepare).not.toHaveBeenCalled()
+    expect([...inputs].map(input => input.value)).toEqual(['45', '55'])
+    inputs[1].value = '44'; button('구간 프레임 불러오기').click()
+    expect(modal.open).toBe(true); expect(api.prepare).not.toHaveBeenCalled()
+    expect(modal.querySelector<HTMLElement>('[role="alert"]')!.hidden).toBe(false)
+    inputs[1].value = '50'; button('구간 프레임 불러오기').click(); await flush()
+    expect(api.prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ originalFrames: true, fullSource: false, start: 45, end: 50 }))
+    expect(modal.open).toBe(false)
+})
+
+it('preserves a short selected interval, allows the whole interval explicitly, and cancels without preparing', async () => {
+    const { api, video } = await setupQuickVideo()
+    video.currentTime = 118; button('프레임 정밀 편집').click()
+    const modal = document.querySelector<HTMLDialogElement>('.sbe-precise-dialog')!, inputs = modal.querySelectorAll<HTMLInputElement>('input')
+    expect([...inputs].map(input => input.value)).toEqual(['110', '120'])
+    button('선택 구간 전체 사용').click(); expect([...inputs].map(input => input.value)).toEqual(['0', '120'])
+    key(inputs[0], 'Escape'); await flush()
+    expect(modal.open).toBe(false); expect(api.prepare).not.toHaveBeenCalled()
+    video.currentTime = 15; button('현재 위치를 시작으로').click(); video.currentTime = 18; button('현재 위치를 종료로').click()
+    button('프레임 정밀 편집').click()
+    expect([...inputs].map(input => input.value)).toEqual(['15', '18'])
+    button('구간 프레임 불러오기').click(); await flush()
+    expect(api.prepare).toHaveBeenCalledWith(expect.objectContaining({ start: 15, end: 18 }))
+})
+
+it('shows the frame sidebar immediately and replaces preparation progress with editable frames when precise video preparation completes', async () => {
+    vi.useFakeTimers()
+    const { api, video } = await setupQuickVideo(), response = pendingResult<any>()
+    const pending = { ...draft(), id: 'precise-session', state: 'pending', frameCount: 0, progress: 0, options: { ...draft().options, originalFrames: true, start: 15, end: 18 } }
+    api.prepare.mockImplementationOnce(() => response.promise)
+    api.list.mockResolvedValue(ok({ sessions: [pending], jobs: [] }))
+    video.currentTime = 15; button('현재 위치를 시작으로').click()
+    video.currentTime = 18; button('현재 위치를 종료로').click()
+    preparePrecisely()
+    const sidebar = document.querySelector<HTMLElement>('.sbe-frame-aside')!, grid = document.querySelector<HTMLElement>('.sbe-frames')!
+    const status = sidebar.querySelector<HTMLElement>('.sbe-frame-preparation')!, progress = status.querySelector('progress')!
+    expect(sidebar.hidden).toBe(false); expect(status.hidden).toBe(false); expect(grid.hidden).toBe(true)
+    expect(status.textContent).toContain('프레임 준비 중'); expect(progress.hasAttribute('value')).toBe(false)
+    response.resolve(ok(pending)); await flush()
+    expect(video.hidden).toBe(false); expect(sidebar.hidden).toBe(false)
+    api.list.mockResolvedValue(ok({ sessions: [{ ...pending, state: 'preparing', progress: 35 }], jobs: [] }))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(progress.value).toBe(35); expect(grid.hidden).toBe(true)
+    api.list.mockResolvedValue(ok({ sessions: [{ ...pending, state: 'ready', frameCount: 30, progress: 100 }], jobs: [] }))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(sidebar.hidden).toBe(false); expect(status.hidden).toBe(true); expect(grid.hidden).toBe(false)
+    expect(button('편집 구간 변경')).toBeDefined(); expect(button('프레임 정밀 편집')).toBeUndefined()
+    expect(video.hidden).toBe(true); expect(grid.querySelectorAll('.sbe-frame').length).toBeGreaterThan(0)
+    grid.querySelectorAll<HTMLInputElement>('input')[2].click(); button('선택 프레임 삭제').click()
+    expect(document.body.textContent).toContain('남긴 프레임 29장')
+    button('편집 구간 변경').click()
+    expect(document.querySelector<HTMLDialogElement>('.sbe-precise-dialog')!.open).toBe(true)
+    expect(api.prepare).toHaveBeenCalledOnce()
+})
+
+it('keeps a precise preparation response when polling replaces the same selected session object', async () => {
+    vi.useFakeTimers()
+    const quick = { ...draft(), frameCount: 0, options: { ...draft().options, quickVideo: true, fullSource: true, end: 120, fps: 1000 } }
+    const api = await setup(quick, { id: 1, title: '긴 영상', kind: 'video', duration: 120, src: '/video.mp4' })
+    const response = pendingResult<any>(), pending = { ...draft(), id: 'new-precise-session', state: 'pending', frameCount: 0 }
+    api.prepare.mockImplementationOnce(() => response.promise)
+    api.list.mockImplementation(async () => ok({ sessions: [{ ...quick, options: { ...quick.options } }], jobs: [] }))
+    preparePrecisely(); await flush()
+    await vi.advanceTimersByTimeAsync(2100)
+    api.list.mockResolvedValue(ok({ sessions: [pending], jobs: [] })); response.resolve(ok(pending)); await flush()
+    expect(document.querySelector<HTMLElement>('.sbe-frame-aside')!.hidden).toBe(false)
+    expect(document.querySelector<HTMLElement>('.sbe-frame-preparation')!.hidden).toBe(false)
+    api.list.mockResolvedValue(ok({ sessions: [{ ...pending, state: 'ready', frameCount: 10 }], jobs: [] }))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(document.querySelector<HTMLElement>('.sbe-frames')!.hidden).toBe(false)
+    expect(document.querySelectorAll('.sbe-frame')).toHaveLength(10)
+})
+
+it('keeps a precise preparation failure visible in the frame sidebar', async () => {
+    const { api } = await setupQuickVideo()
+    api.prepare.mockRejectedValueOnce(new Error('프레임 준비 실패'))
+    preparePrecisely(); await flush()
+    expect(document.querySelector<HTMLElement>('.sbe-frame-aside')!.hidden).toBe(false)
+    expect(document.querySelector('.sbe-frame-preparation')!.textContent).toContain('프레임 준비 실패')
+    expect(document.querySelector<HTMLProgressElement>('.sbe-frame-preparation progress')!.hidden).toBe(true)
+    expect(button('프레임 정밀 편집').disabled).toBe(false)
 })
 it('uses the decoded original video for quick cropping without requesting frame pages',async()=>{
     const {api}=await setupQuickVideo()
-    button('크롭 영역 조절').click();await flush()
+    button('원본·크롭 편집').click();await flush()
     expect(document.querySelector<HTMLElement>('[aria-label="크롭 편집"]')!.hidden).toBe(false)
     const width=[...document.querySelectorAll('label')].find(el=>el.firstChild?.textContent==='너비')!.querySelector('input')!
     width.value='80';width.dispatchEvent(new Event('change'))
-    button('크롭 적용').click();button('GIF 저장').click();await flush()
+    button('크롭 적용').click();saveOutput();await flush()
     expect(api.create.mock.calls[0][0]).toMatchObject({crop:{width:80,height:120}})
     expect(api.frames).not.toHaveBeenCalled();expect(api.frameStatus).not.toHaveBeenCalled()
+})
+
+it('plays the cropped original video with Space in editing and export settings without frame preparation or pauses from status polling', async () => {
+    vi.useFakeTimers()
+    const { api, video } = await setupQuickVideo()
+    button('원본·크롭 편집').click(); await flush()
+    let paused = true
+    vi.spyOn(video, 'paused', 'get').mockImplementation(() => paused)
+    const pause = vi.spyOn(video, 'pause').mockImplementation(() => { paused = true; video.dispatchEvent(new Event('pause')) })
+    const play = vi.spyOn(video, 'play').mockImplementation(async () => { paused = false; video.dispatchEvent(new Event('play')) })
+    const stage = document.querySelector('.sbe-stage')!
+    expect(key(stage, ' ', { code: 'Space' }).defaultPrevented).toBe(true); await flush()
+    expect(paused).toBe(false)
+    key(stage, ' ', { code: 'Space' }); expect(paused).toBe(true)
+    openExport(); expect(key(saveButton(), ' ', { code: 'Space' }).defaultPrevented).toBe(true); await flush()
+    const pausedBefore = pause.mock.calls.length
+    expect(play).toHaveBeenCalledTimes(2)
+    expect(video.hidden).toBe(true)
+    expect(document.querySelector<HTMLElement>('[aria-label="크롭·삭제 적용 미리보기"]')!.hidden).toBe(false)
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(pause).toHaveBeenCalledTimes(pausedBefore)
+    expect(context.drawImage.mock.calls.some(call => call[0] === video)).toBe(true)
+    expect(api.prepare).not.toHaveBeenCalled(); expect(api.frames).not.toHaveBeenCalled()
+    expect(key(saveButton(), ' ', { code: 'Space' }).defaultPrevented).toBe(true); expect(paused).toBe(true)
 })
 
 it('keeps an in-flight request stable while the next crop is edited',async()=>{
     const api=await setup();let release!:()=>void
     ;(api as any).selection=vi.fn(()=>new Promise(resolve=>{release=()=>resolve(ok('selection'))}))
-    button('GIF 저장').click();await flush()
+    saveOutput();await flush()
     const width=[...document.querySelectorAll('label')].find(el=>el.firstChild?.textContent==='너비')!.querySelector('input')!
     width.value='100';width.dispatchEvent(new Event('change'));button('모든 프레임에 크롭 적용').click()
     release();await flush()
@@ -953,17 +1450,16 @@ function key(target: Element, value: string, options: KeyboardEventInit = {}) {
     return event
 }
 
-it('sets range boundaries with I and O and confirms export with Ctrl+Enter', async () => {
+it('sets range boundaries with I and O and opens export settings with Ctrl+Enter', async () => {
     const api = await setup()
     const stage = document.querySelector<HTMLElement>('.sbe-stage')!
     stage.focus()
     key(stage, 'ArrowRight'); key(stage, 'ArrowRight'); key(stage, 'i')
     key(stage, 'ArrowRight'); key(stage, 'ArrowRight'); key(stage, 'o')
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     key(stage, 'Enter', { ctrlKey: true }); await flush()
     expect(api.create).not.toHaveBeenCalled()
-    confirm.mockReturnValue(true)
-    key(stage, 'Enter', { ctrlKey: true }); await flush()
+    expect(document.querySelector<HTMLDialogElement>('.sbe-export-dialog')!.open).toBe(true)
+    saveButton().click(); await flush()
     expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ rangeStart: 2, rangeEnd: 5 }))
 })
 it('opens an accessible shortcut guide and closes it without closing the editor or losing scroll position',async()=>{
@@ -977,7 +1473,8 @@ it('opens an accessible shortcut guide and closes it without closing the editor 
     expect(document.activeElement).toBe(help);expect(pane.scrollTop).toBe(0)
     expect(shortcutGroup('프레임 편집').hidden).toBe(false)
     expect(help.textContent).toContain('Ctrl+Z / ⌘+Z');expect(help.textContent).toContain('Shift+클릭')
-    expect(help.textContent).not.toMatch(/Ctrl\+\+|Space|시작점 지정|종료점 지정/)
+    expect(help.textContent).toContain('Space')
+    expect(help.textContent).not.toMatch(/Ctrl\+\+|시작점 지정|종료점 지정/)
     expect(key(help,'Escape').defaultPrevented).toBe(true)
     expect(help.hidden).toBe(true);expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(document.activeElement).toBe(toggle);expect(pane.scrollTop).toBe(320)
@@ -1018,21 +1515,21 @@ it('documents existing controls and keeps undo and redo working outside the guid
     const checkbox=document.querySelector<HTMLInputElement>('input[aria-label="3번 프레임 선택"]')!
     expect(checkbox.title).toContain('Shift+클릭')
     checkbox.click();button('선택 프레임 삭제').click()
-    expect(document.body.textContent).toContain('10장 중 9장 남음')
+    expect(document.body.textContent).toContain('남긴 프레임 9장')
     button('단축키 안내').click()
     key(shortcutHelp(),'z',{ctrlKey:true});key(shortcutHelp(),'Delete')
-    expect(document.body.textContent).toContain('10장 중 9장 남음')
+    expect(document.body.textContent).toContain('남긴 프레임 9장')
     key(shortcutHelp(),'Escape')
     const input=document.querySelector<HTMLInputElement>('.sbe-fields input[type="number"]')!
     input.focus();expect(key(input,'z',{ctrlKey:true}).defaultPrevented).toBe(false)
-    expect(document.body.textContent).toContain('10장 중 9장 남음')
+    expect(document.body.textContent).toContain('남긴 프레임 9장')
     const stage=document.querySelector<HTMLElement>('.sbe-stage')!
     stage.focus();expect(key(stage,'z',{ctrlKey:true}).defaultPrevented).toBe(true)
-    expect(document.body.textContent).toContain('10장 중 10장 남음')
+    expect(document.body.textContent).toContain('남긴 프레임 10장')
     key(stage,'Z',{ctrlKey:true,shiftKey:true})
-    expect(document.body.textContent).toContain('10장 중 9장 남음')
+    expect(document.body.textContent).toContain('남긴 프레임 9장')
     key(stage,'z',{metaKey:true})
-    expect(document.body.textContent).toContain('10장 중 10장 남음')
+    expect(document.body.textContent).toContain('남긴 프레임 10장')
 })
 
 
@@ -1061,12 +1558,12 @@ it('selects frames from row clicks with Ctrl toggles and stable Shift ranges',as
 it('deletes selected frames from a focused checkbox and supports keyboard undo and redo',async()=>{
  const api=await setup(),checkbox=document.querySelector<HTMLInputElement>('[aria-label="3번 프레임 선택"]')!
  checkbox.click();checkbox.focus();expect(key(checkbox,'Delete').defaultPrevented).toBe(true)
- expect(document.body.textContent).toContain('10장 중 9장 남음')
+ expect(document.body.textContent).toContain('남긴 프레임 9장')
  const grid=document.querySelector<HTMLElement>('.sbe-frames')!;expect(document.activeElement).toBe(grid)
- key(grid,'z',{ctrlKey:true});expect(document.body.textContent).toContain('10장 중 10장 남음')
- key(grid,'Z',{ctrlKey:true,shiftKey:true});expect(document.body.textContent).toContain('10장 중 9장 남음')
+ key(grid,'z',{ctrlKey:true});expect(document.body.textContent).toContain('남긴 프레임 10장')
+ key(grid,'Z',{ctrlKey:true,shiftKey:true});expect(document.body.textContent).toContain('남긴 프레임 9장')
  const input=document.querySelector<HTMLInputElement>('.sbe-fields input[type="number"]')!;input.focus();expect(key(input,'Delete').defaultPrevented).toBe(false)
- button('GIF 저장').click();await flush();expect(api.create.mock.calls[0][0]).toMatchObject({deleted:[2]})
+ saveOutput();await flush();expect(api.create.mock.calls[0][0]).toMatchObject({deleted:[2]})
 })
 it('selects a dragged frame range and adds ranges with Ctrl without letting the release click change it',async()=>{
  editorLayoutHarness();await setup();const grid=frameGeometry()
@@ -1093,7 +1590,7 @@ it('auto-scrolls a dragged frame range and keeps virtual rows bounded',async()=>
  const row=document.querySelector('[data-frame="1"] button')!
  framePointer('pointerdown',row,166);framePointer('pointermove',window,273)
  await layout.flush();expect(grid.scrollTop).toBeGreaterThan(0)
- expect(grid.querySelectorAll('.sbe-frame').length).toBeLessThanOrEqual(48)
+ expect(grid.querySelectorAll('.sbe-frame').length).toBeLessThanOrEqual(96)
  framePointer('pointerup',window,273)
 })
 it('skips deleted frames in new ranges and preserves at least one retained frame',async()=>{
@@ -1101,5 +1598,5 @@ it('skips deleted frames in new ranges and preserves at least one retained frame
  clickFrame(2);clickFrame(5,{shiftKey:true});expect(selectedFrameNumbers()).toEqual([2,4,5])
  clickFrame(1);clickFrame(10,{shiftKey:true});key(document.querySelector('.sbe-frames')!,'Delete')
  expect(document.body.textContent).toContain('최소 한 프레임은 남겨야 합니다.')
- expect(document.body.textContent).toContain('10장 중 9장 남음')
+ expect(document.body.textContent).toContain('남긴 프레임 9장')
 })

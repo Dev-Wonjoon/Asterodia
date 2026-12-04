@@ -21,20 +21,22 @@ type Usage struct {
 	OutputFrames      int    `json:"outputFrames"`
 }
 type ResourceEstimate struct {
-	MemoryKnown       bool   `json:"memoryKnown"`
-	AvailableRAM      uint64 `json:"availableRam"`
-	TotalRAM          uint64 `json:"totalRam"`
-	EstimateKnown     bool   `json:"estimateKnown"`
-	LowRAM            uint64 `json:"lowRam"`
-	HighRAM           uint64 `json:"highRam"`
-	Basis             string `json:"basis"`
-	Note              string `json:"note"`
-	Pressure          bool   `json:"pressure"`
-	DiskKnown         bool   `json:"diskKnown"`
-	DiskAvailable     uint64 `json:"diskAvailable"`
-	DiskEstimateKnown bool   `json:"diskEstimateKnown"`
-	DiskEstimate      uint64 `json:"diskEstimate"`
-	Live              Usage  `json:"live"`
+	CPUKnown          bool    `json:"cpuKnown"`
+	CPUPercent        float64 `json:"cpuPercent"`
+	MemoryKnown       bool    `json:"memoryKnown"`
+	AvailableRAM      uint64  `json:"availableRam"`
+	TotalRAM          uint64  `json:"totalRam"`
+	EstimateKnown     bool    `json:"estimateKnown"`
+	LowRAM            uint64  `json:"lowRam"`
+	HighRAM           uint64  `json:"highRam"`
+	Basis             string  `json:"basis"`
+	Note              string  `json:"note"`
+	Pressure          bool    `json:"pressure"`
+	DiskKnown         bool    `json:"diskKnown"`
+	DiskAvailable     uint64  `json:"diskAvailable"`
+	DiskEstimateKnown bool    `json:"diskEstimateKnown"`
+	DiskEstimate      uint64  `json:"diskEstimate"`
+	Live              Usage   `json:"live"`
 }
 type usageTracker struct {
 	mu        sync.Mutex
@@ -171,6 +173,7 @@ func (s *Service) Resources(ctx context.Context, req CreateRequest) api.Result {
 	}
 	available, total, disk, memoryKnown, diskKnown := systemResources(outputDirectory)
 	r := ResourceEstimate{MemoryKnown: memoryKnown, AvailableRAM: available, TotalRAM: total, DiskKnown: diskKnown, DiskAvailable: disk, Basis: "calculated", Note: "버퍼 계산에 따른 참고 범위입니다. 전체 작업의 최대 사용량을 보장하지 않습니다."}
+	r.CPUPercent, r.CPUKnown = systemCPUUsage()
 	r.LowRAM, r.HighRAM, r.EstimateKnown = estimateBase(v.Width, v.Height, req.Crop.Width, req.Crop.Height, req.Kind, v.FrameCount)
 	if (v.Options.NativeGIF || v.Options.NativeVideo || v.Options.NativeWebP) && r.EstimateKnown {
 		factor := 128.0

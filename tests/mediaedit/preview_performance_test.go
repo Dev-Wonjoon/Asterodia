@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image/jpeg"
 	"math"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,131 @@ import (
 	"github.com/Dev-Wonjoon/Asterodia/internal/engine"
 	"github.com/Dev-Wonjoon/Asterodia/internal/mediaedit"
 )
+
+func TestShortIntervalOnLongSourceNeverScansAllPackets(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("ASTERODIA_INTERVAL_PROBE_HELPER", "1")
+	probe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	width, height, count, duration := 160, 120, 18000, 600.0
+	metadata := engine.LocalMetadata{Width: &width, Height: &height, FrameCount: &count, Duration: &duration, VideoCodec: "h264"}
+	timeline, err := (engine.VideoEditor{FFprobe: probe}).ReadVideoClipTimeline(t.Context(), f.source, metadata, 300, 300.1)
+	if err != nil || len(timeline.Delays) != 3 || math.Abs(timeline.StartTime-300) > .000001 {
+		t.Fatal(timeline, err)
+	}
+	if _, err = os.Stat(filepath.Join(f.root, "whole-packet-scan")); !os.IsNotExist(err) {
+		t.Fatal("short interval scanned the full source packet list", err)
+	}
+	args, err := os.ReadFile(filepath.Join(f.root, "interval-probe-args"))
+	if err != nil || !strings.Contains(string(args), "-read_intervals 300.000000%301.100000") {
+		t.Fatal(string(args), err)
+	}
+}
+
+func TestNinetySixFramePagesAndLegacyCacheBoundaries(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%v", legacy), func(t *testing.T) {
+			f := newFixture(t)
+			quickSource(t, f, "30", false)
+			v := prepareVideoMode(t, f, mediaedit.PrepareRequest{OriginalFrames: true, Start: 0, End: 4.3})
+			if v.Options.FramePageSize != 96 {
+				t.Fatal("new session page size", v.Options.FramePageSize)
+			}
+			first := success[mediaedit.FramePage](t, f.service.FrameStatus(t.Context(), mediaedit.FramesRequest{ID: v.ID}))
+			if first.State != "ready" || first.Count != 96 || len(first.Times) != 96 {
+				t.Fatal(first)
+			}
+			if legacy {
+				if _, err := f.db.Exec("UPDATE media_edit_session SET request_json=json_remove(request_json,'$.framePageSize') WHERE id=?", v.ID); err != nil {
+					t.Fatal(err)
+				}
+				// Reproduce a persisted 48-frame page without rebuilding its first half.
+				for n := 48; n < 96; n++ {
+					if err := os.Remove(filepath.Join(f.cache, v.ID, "pages", "000000000000", fmt.Sprintf("%012d.jpg", n))); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			offset, size := 96, 33
+			if legacy {
+				offset, size = 48, 48
+			}
+			p := success[mediaedit.FramePage](t, f.service.Frames(t.Context(), mediaedit.FramesRequest{ID: v.ID, Offset: 64, Prefetch: true}))
+			if !legacy { // Frame 64 is already in the initial new page.
+				if p.Offset != 0 || p.Count != 96 || p.State != "ready" {
+					t.Fatal(p)
+				}
+				p = success[mediaedit.FramePage](t, f.service.Frames(t.Context(), mediaedit.FramesRequest{ID: v.ID, Offset: 120, Prefetch: true}))
+			}
+			for until := time.Now().Add(15 * time.Second); p.State != "ready" && time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+				p = success[mediaedit.FramePage](t, f.service.FrameStatus(t.Context(), mediaedit.FramesRequest{ID: v.ID, Offset: offset}))
+			}
+			if p.State != "ready" || p.Offset != offset || p.Count != size || len(p.Times) != size {
+				t.Fatal(p)
+			}
+			repeated := success[mediaedit.FramePage](t, f.service.Frames(t.Context(), mediaedit.FramesRequest{ID: v.ID, Offset: offset}))
+			if repeated.State != "ready" || repeated.Offset != offset {
+				t.Fatal(repeated)
+			}
+			for _, frame := range []int{0, 47, 64, offset + size - 1} {
+				response := httptest.NewRecorder()
+				f.service.Assets().ServeHTTP(response, httptest.NewRequest("GET", fmt.Sprintf("/edit-assets/sessions/%s/%d", v.ID, frame), nil))
+				if response.Code != 200 {
+					t.Fatalf("frame %d: %d", frame, response.Code)
+				}
+				if _, err := jpeg.Decode(bytes.NewReader(response.Body.Bytes())); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestObsoletePrefetchDoesNotFillTheQueueOrDeleteForegroundRequests(t *testing.T) {
+	f := newFixture(t)
+	quickSource(t, f, "300", false)
+	v := prepareVideoMode(t, f, mediaedit.PrepareRequest{OriginalFrames: true, Start: 0, End: 4.3})
+	f.service.Close()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hold one decoder open so queued requests cannot race ahead of assertions.
+	f.start(t, executable)
+	success[mediaedit.FramePage](t, f.service.Frames(t.Context(), mediaedit.FramesRequest{ID: v.ID, Offset: 96, Prefetch: true}))
+	var active int
+	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
+		if err = f.db.QueryRow("SELECT count(*) FROM media_edit_page WHERE session_id=? AND state='running'", v.ID).Scan(&active); err != nil {
+			t.Fatal(err)
+		}
+		if active == 1 {
+			break
+		}
+	}
+	if active != 1 {
+		t.Fatal("decoder never started")
+	}
+	for offset := 192; offset <= 1152; offset += 96 {
+		success[mediaedit.FramePage](t, f.service.Frames(t.Context(), mediaedit.FramesRequest{ID: v.ID, Offset: offset, Prefetch: true}))
+	}
+	var pending int
+	if err = f.db.QueryRow("SELECT count(*) FROM media_edit_page WHERE session_id=? AND state='pending'", v.ID).Scan(&pending); err != nil || pending != 1 {
+		t.Fatal("unbounded speculative queue", pending, err)
+	}
+	success[mediaedit.FramePage](t, f.service.Frames(t.Context(), mediaedit.FramesRequest{ID: v.ID, Offset: 480}))
+	for _, offset := range []int{576, 672} {
+		success[mediaedit.FramePage](t, f.service.Frames(t.Context(), mediaedit.FramesRequest{ID: v.ID, Offset: offset, Prefetch: true}))
+	}
+	var foreground, stale int
+	if err = f.db.QueryRow("SELECT count(*) FROM media_edit_page WHERE session_id=? AND page_offset=480 AND state='pending'", v.ID).Scan(&foreground); err != nil || foreground != 1 {
+		t.Fatal("foreground request was discarded", foreground, err)
+	}
+	if err = f.db.QueryRow("SELECT count(*) FROM media_edit_page WHERE session_id=? AND page_offset IN(576,1152) AND state='pending'", v.ID).Scan(&stale); err != nil || stale != 0 {
+		t.Fatal("obsolete prefetch remained queued", stale, err)
+	}
+}
 
 func TestOverviewDoesNotIndexFramesAndReusesUnchangedSource(t *testing.T) {
 	f := newFixture(t)

@@ -41,6 +41,20 @@ tasks:
     cmds:
       - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
 
+  dev:profile:
+    summary: Records a dev-only Performance trace and closes its profiling session
+    cmds:
+      - node tools/profile-performance.mjs
+    env:
+      ASTERODIA_PROFILE_SECONDS: '{{.SECONDS | default "20"}}'
+      ASTERODIA_PROFILE_DELAY: '{{.DELAY | default "3"}}'
+      ASTERODIA_PROFILE_PORT: '{{.VITE_PORT}}'
+
+  verify:devprofile:
+    summary: Verifies that production builds exclude the profiling module
+    cmds:
+      - node tools/check-devprofile-build.mjs
+
   install:msix:tools:
     summary: Installs tools required for Windows MSIX packaging
     cmds:

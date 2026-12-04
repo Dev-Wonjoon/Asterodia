@@ -50,7 +50,9 @@ func (e VideoEditor) ReadVideoClipTimeline(ctx context.Context, source string, m
 }
 
 func (e VideoEditor) readVideoTimeline(ctx context.Context, source string, metadata LocalMetadata, extra []string, start, end float64) (GIFTimeline, error) {
-	small := metadata.FrameCount != nil && *metadata.FrameCount > 0 && (*metadata.FrameCount <= 1000 || extra != nil && (end-start)*float64(*metadata.FrameCount) / *metadata.Duration <= 1001)
+	// The packet fast path validates the entire file. Long sources must use
+	// interval seeking even when only a small clip has been selected.
+	small := metadata.FrameCount != nil && *metadata.FrameCount > 0 && *metadata.FrameCount <= 1000
 	if small && (metadata.VideoCodec == "h264" || metadata.VideoCodec == "hevc" || metadata.VideoCodec == "mpeg4" || metadata.VideoCodec == "av1") {
 		if value, err := e.packetVideoTimeline(ctx, source, metadata, extra != nil, start, end); err == nil {
 			return value, nil
