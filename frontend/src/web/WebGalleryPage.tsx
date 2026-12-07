@@ -4,14 +4,16 @@ import type { MoveSelection } from '@contracts/file-move-api'
 import { translateError, translateMessage, translate, useLanguage } from '@renderer/shared/i18n'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronUp, Play, RefreshCw } from 'lucide-react'
-import type { MediaFileDto, MediaFilter, MediaSummaryDto } from '@contracts/media-v2'
+import type { GallerySort, MediaFileDto, MediaFilter, MediaSummaryDto } from '@contracts/media-v2'
 import { createGalleryStore } from '../features/gallery/galleryStore'
 import { GalleryCard, galleryGridClass } from '../features/gallery/GalleryCard'
 import { useGalleryExpansionMotion } from '../features/gallery/useGalleryExpansionMotion'
 import { useVirtualGallery } from '../features/gallery/useVirtualGallery'
 import { galleryDisplayKey } from '../features/gallery/useGallerySelection'
 import { GalleryCardActions } from '../features/gallery/GalleryCardActions'
-import { GalleryActionMenu } from '../features/gallery/GalleryToolbar'
+import { GalleryActionMenu, GalleryLayoutMenu, GalleryOrderMenu } from '../features/gallery/GalleryToolbar'
+import { GalleryDetailsHeading } from '../features/gallery/GalleryDetailCells'
+import { useGalleryPreferences } from '../features/gallery/useGalleryPreferences'
 import { MediaViewer } from '../features/gallery/MediaViewer'
 import { MediaEditLauncher, type MediaEditControls } from '../features/mediaedit/MediaEditLauncher'
 import { ListDetailLayout } from '../shared/components/layout/ListDetailLayout'
@@ -28,7 +30,12 @@ const noop = () => {}
 export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }: { title: string; filter: MediaFilter; emptyMessage: string; onExplorerChange?: (open: boolean) => void }) {
     useLanguage()
     const visibility = useContentVisibility()
-    const store = useMemo(() => createGalleryStore(getApi().media, { expandAlbums: true, albumCards: true }), [visibility.key, visibility.showHidden])
+    const { layout, sort, descending, update } = useGalleryPreferences()
+    const details = layout === 'details'
+    const store = useMemo(
+        () => createGalleryStore(getApi().media, { expandAlbums: true, albumCards: true, sort, descending, details }),
+        [visibility.key, visibility.showHidden, sort, descending, details]
+    )
     const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
     const { list, detail } = state
     const root = useRef<HTMLDivElement>(null), sentinel = useRef<HTMLDivElement>(null)
@@ -43,7 +50,7 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
     }, [explorerId])
     const grid = useRef<HTMLDivElement>(null)
     const galleryKeys = useMemo(() => list.page.data.map(galleryDisplayKey), [list.page.data])
-    const virtual = useVirtualGallery(grid, root, galleryKeys)
+    const virtual = useVirtualGallery(grid, root, galleryKeys, undefined, layout)
     const editor = useRef<MediaEditControls>(null), serial = useRef(0)
     const [editEnabled, setEditEnabled] = useState(false), [editBusy, setEditBusy] = useState(false), [error, setError] = useState('')
     const [viewer, setViewer] = useState<{ mediaId: number; fileId?: number } | null>(null)
@@ -91,6 +98,9 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
         finally { if (own === serial.current) setEditBusy(false) }
     }
     const busy = list.refreshing || list.status === 'loading'
+    function selectSort(value: GallerySort) {
+        if (value !== sort) update({ sort: value, descending: value === 'registered' || value === 'fileCreated' })
+    }
     const openViewer = (media: MediaSummaryDto, fileId = media.galleryFile?.id) => setViewer({ mediaId: media.id, fileId })
     function toggle(media: MediaSummaryDto, trigger: HTMLElement) {
         const card = trigger.closest('article')
@@ -118,7 +128,7 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
                     <nav aria-label={translate("common.filePage")} className="flex gap-2"><button type="button" className={button} disabled={detail.offset === 0 || detail.status === 'loading'} onClick={() => void store.loadDetail(Math.max(0, detail.offset - 24))}>{translate("gallery.previousFiles")}</button><button type="button" className={button} disabled={!detail.data.files.hasNextPage || detail.status === 'loading'} onClick={() => void store.loadDetail(detail.offset + 24)}>{translate("gallery.nextFiles")}</button></nav>
                 </>}
             </div> : undefined}>
-            <div className="space-y-5 pb-6">
+            <div className="gallery-details-container min-w-0 space-y-5 pb-6">
                 <header className="flex flex-wrap items-center justify-between gap-3">
                     <h1 className="text-lg font-semibold">{title}</h1>
                     <div className="flex items-center gap-2">
@@ -127,20 +137,26 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
                         {editEnabled && <GalleryActionMenu label={translate("gallery.menu")}><button type="button" role="menuitem" disabled={editBusy} onClick={() => void openEditor()} className="w-full rounded px-3 py-2 text-left text-sm hover:bg-[var(--bg-hover)]">{translate("gallery.editor.createAnimation")}</button></GalleryActionMenu>}
                     </div>
                 </header>
+                <div className="relative z-[2] flex w-full max-w-64 justify-between gap-2 [&_button]:min-h-11">
+                    <GalleryLayoutMenu layout={layout} onLayout={value => update({ layout: value })} />
+                    <GalleryOrderMenu sort={sort} descending={descending} onSort={selectSort} onDescending={value => update({ descending: value })} />
+                </div>
                 <WebContentFilters visibility={visibility} disabled={busy || viewer !== null} />
                 {(list.status === 'loading' || editBusy) && <p role="status" className="text-sm text-[var(--text-muted)]">{editBusy ? translate("gallery.loadingVideo") : translate("common.loadingCollections")}</p>}
                 {(error || list.error) && <p role="alert">{translateMessage(error) || translateError(list.error)}</p>}
                 {list.status === 'ready' && !list.page.total && <p className="py-16 text-center text-[var(--text-muted)]">{emptyMessage}</p>}
+                <div className="relative isolate">
+                {details && list.page.data.length > 0 && <GalleryDetailsHeading sort={sort} descending={descending} onSort={value => value === sort ? update({ descending: !descending }) : selectSort(value)} />}
                 <div ref={grid} className={galleryGridClass + ' motion-gallery-grid'} style={virtual.style} aria-label={translate("common.mediaList")} aria-busy={busy}>
                     {virtual.indices.map(index => {
                         const media = list.page.data[index]
                         return <div key={galleryDisplayKey(media)} data-gallery-key={galleryDisplayKey(media)} style={virtual.slotStyle(index)}><GalleryCard
-                        media={media} active={detail.mediaId === media.id} disabled={busy} viewDisabled={busy}
+                        media={media} details={details} active={detail.mediaId === media.id} disabled={busy} viewDisabled={busy}
                         selectionKey={media.galleryFile ? `file:${media.galleryFile.id}` : `media:${media.id}`}
                         selected={selectedKey === (media.galleryFile ? `file:${media.galleryFile.id}` : `media:${media.id}`)}
                         onSelect={() => setSelectedKey(media.galleryFile ? `file:${media.galleryFile.id}` : `media:${media.id}`)}
                         previewPath={media.galleryFile?.thumbnailPath ?? media.cover?.path ?? null} resolveUrl={toMediaUrl}
-                        selection={editEnabled && <label className="absolute right-2 top-2 z-10 rounded bg-[var(--bg-sidebar)] p-2" onClick={event => event.stopPropagation()}><input type="checkbox" aria-label={translate('conversion.selectItem', { title: media.title })} checked={Boolean(conversionSelection[galleryDisplayKey(media)])} disabled={busy} onChange={event => {
+                        selection={editEnabled && <label className={'absolute z-10 rounded bg-[var(--bg-sidebar)] p-2 ' + (details ? 'left-1 top-1/2 -translate-y-1/2' : 'right-2 top-2')} onClick={event => event.stopPropagation()}><input type="checkbox" aria-label={translate('conversion.selectItem', { title: media.title })} checked={Boolean(conversionSelection[galleryDisplayKey(media)])} disabled={busy} onChange={event => {
                             const checked = event.target.checked
                             setConversionSelection(previous => { const next = { ...previous }; const key = galleryDisplayKey(media); if (checked) next[key] = { mediaId: media.id, revision: media.revision, ...(media.galleryFile ? { fileIds: [media.galleryFile.id] } : {}) }; else delete next[key]; return next })
                         }} /></label>}
@@ -149,6 +165,7 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
                             store.closeDetail(); setExplorerId(media.id)
                         } : undefined} onDetails={() => void store.openDetail(media.id, media.galleryFileOffset)}>
                         <GalleryCardActions
+                            compact={details}
                             primaryActions={<>
                                 <ActionButton className="gallery-card-action" icon={<Play />} label={translate("viewer.open")} disabled={busy || !media.fileCount} onClick={() => openViewer(media)} />
                                 {(media.fileCount > 1 || media.galleryFile) && <ActionButton className="gallery-card-action" icon={media.galleryFile ? <ChevronUp /> : <ChevronDown />} label={`${media.isUserAlbum ? translate("gallery.album") : translate("media.file")} ${media.galleryFile ? translate("gallery.collapse") : translate("gallery.expand")}`} aria-label={`${media.title} ${media.isUserAlbum ? translate("gallery.album") : translate("media.file")} ${media.galleryFile ? translate("gallery.collapse") : translate("gallery.expand")}`} aria-expanded={!!media.galleryFile} disabled={busy} onClick={event => toggle(media, event.currentTarget)} />}
@@ -160,6 +177,7 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
                             filesLabel={`${media.isUserAlbum ? translate("gallery.album") : translate("media.file")} ${media.galleryFile ? translate("gallery.collapse") : translate("gallery.expand")}`} filesExpanded={!!media.galleryFile}
                             editorDisabled={editBusy} onCreateAnimation={editEnabled && (media.galleryFile ? canEditMedia(media.galleryFile) : media.fileCount === 1 && media.cover?.kind === 'video') ? () => void openEditor(media) : undefined} />
                     </GalleryCard></div>})}
+                </div>
                 </div>
                 <div ref={sentinel} className="h-px" aria-hidden="true" />
                 {list.loadingMore && <p role="status" className="text-center text-sm">{translate("gallery.loading")}</p>}

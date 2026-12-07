@@ -353,6 +353,51 @@ it('keeps fullscreen scoped to the selected pane and retranslates the controls',
     setLanguage('en'); expect(button('Four panes')).toBeTruthy(); expect(button('Choose/replace media')).toBeTruthy()
 })
 
+it('opens image fullscreen from the desktop toolbar and keeps it through arrow navigation', async () => {
+    const enter = vi.fn().mockResolvedValue(true), exit = vi.fn().mockResolvedValue(undefined)
+    setup(3, { windowFullscreen: { enter, exit } }); await flush()
+    click(button('전체화면', panes()[0])); await flush()
+    expect(enter).toHaveBeenCalledOnce()
+    expect(key('ArrowRight').defaultPrevented).toBe(true); await flush()
+    expect(viewer!.currentFile?.id).toBe(4)
+    expect(key('ArrowLeft').defaultPrevented).toBe(true); await flush()
+    expect(viewer!.currentFile?.id).toBe(3)
+    expect(viewer!.dialog.classList.contains('sbv-expanded')).toBe(true)
+    expect(document.activeElement).toBe(surface())
+    expect(surface().querySelector('.sbv-image-edge')).toBeNull()
+
+    click(button('전체화면 종료')); await flush()
+    expect(exit).toHaveBeenCalledOnce()
+    expect(viewer!.dialog.classList.contains('sbv-expanded')).toBe(false)
+    expect(document.activeElement).toBe(surface())
+})
+
+it('navigates from both web image edges in fullscreen using the same album order as the arrows', async () => {
+    setup(3); await flush()
+    const edge = (side: string) => surface().querySelector<HTMLButtonElement>(`.sbv-image-edge-${side}`)!
+    edge('right').click(); await flush()
+    expect(viewer!.currentFile?.id).toBe(3)
+
+    click(button('전체화면', panes()[0])); await flush()
+    expect(edge('right').getAttribute('aria-label')).toBe('다음 →')
+    click(edge('right')); await flush()
+    expect(viewer!.currentFile?.id).toBe(4)
+    expect(edge('left').getAttribute('aria-label')).toBe('← 이전')
+    click(edge('left')); await flush()
+    expect(viewer!.currentFile?.id).toBe(3)
+
+    key('ArrowLeft'); await flush()
+    expect(viewer!.currentFile?.id).toBe(2)
+    expect(viewer!.dialog.classList.contains('sbv-expanded')).toBe(true)
+    expect(edge('left')).toBeNull()
+    key('ArrowRight'); await flush()
+    expect(viewer!.currentFile?.id).toBe(3)
+    expect(edge('left')).toBeTruthy()
+
+    viewer!.dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+    expect(viewer!.dialog.classList.contains('sbv-expanded')).toBe(false)
+})
+
 it('wakes fullscreen video controls from the separate video surface without resetting playback', async () => {
     vi.useFakeTimers(); setup(2); await flush(); select(0)
     const video = document.querySelector('video')!, controls = document.querySelector<HTMLElement>('.sb-player')!

@@ -23,6 +23,8 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
     const linked = button(() => translate('viewer.sameMedia'), () => setMode(true), modes);
     header.append(layouts, modes); const close = button(() => translate('viewer.closeEsc'), () => dialog.close(), header);
     const stage = node('div', 'sbv-stage'), sharedHost = node('div', 'sbv-shared-player'); sharedHost.hidden = true;
+    const exitExpanded = button(() => translate('player.exitFullscreen'), toggleExpanded, dialog, 'sbv-exit-expanded');
+    exitExpanded.hidden = true;
     const status = node('p', 'sbv-status'); status.setAttribute('role', 'status');
     const footer = node('footer', 'sbv-footer'), count = node('span', 'sbv-count');
     const previous = button(() => translate('viewer.previous'), () => navigate(-1), footer);
@@ -70,6 +72,7 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
     function controls() {
         const r = resource(), queue = r?.queue;
         header.hidden = status.hidden = footer.hidden = expanded;
+        exitExpanded.hidden = !expanded || Boolean(r?.player);
         previous.disabled = !queue?.hasPrevious || r?.loading; next.disabled = !(queue?.count > 1) || r?.loading;
         auto.disabled = shuffle.disabled = repeat.disabled = !queue?.count || r?.loading;
         auto.checked = Boolean(r?.auto); shuffle.checked = Boolean(r?.shuffle); repeat.checked = Boolean(r?.repeat);
@@ -93,6 +96,7 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
             pane.toolbar.hidden = pane.status.hidden = expanded;
             pane.player?.setFullscreen(expanded && pane === active && !group);
             const current = group || pane;
+            pane.expand.hidden = current.file?.kind !== 'image';
             bindText(pane.title, () => (index + 1) + '. ' + (current.file?.title || (current.loading ? translate('gallery.loading') : translate('viewer.emptyPane'))));
             bindAttribute(pane.body, 'aria-label', () => translate('viewer.pane', { number: index + 1 }));
             pane.root.setAttribute('aria-busy', String(current.loading));
@@ -118,6 +122,7 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
         pane.scale = node('output', 'sbv-scale'); toolbar.append(pane.scale);
         pane.zoomIn = button(null, () => zoom(pane, 1), toolbar, 'sbv-zoom'); magnifier(pane.zoomIn, true, () => translate('viewer.zoomIn'));
         pane.reset = button(() => translate('viewer.fit'), () => zoom(pane, 0), toolbar, 'sbv-fit');
+        pane.expand = button(() => translate('player.fullscreen'), () => { select(pane); toggleExpanded(); }, toolbar);
         pane.body = node('div', 'sbv-viewport'); pane.body.tabIndex = 0;
         pane.playback = node('div', 'sbv-video'); pane.status = node('p', 'sbv-pane-status');
         pane.root.append(toolbar, pane.body, pane.playback, pane.status);
@@ -160,6 +165,12 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
                     else message(r, () => translate('viewer.cannotDisplayThisImageYouCanMoveToThe'));
                 }
             } });
+        if (file.kind === 'image' && !windowFullscreen && r.queue?.count > 1) {
+            for (const [side, direction, label] of [['left', -1, 'viewer.previous'], ['right', 1, 'viewer.next']]) {
+                const edge = button(null, () => { if (expanded) navigate(direction); }, pane.body, 'sbv-image-edge sbv-image-edge-' + side);
+                bindAttribute(edge, 'aria-label', () => translate(label));
+            }
+        }
         if (r.player) pane.detachSurface = r.player.attachSurface(pane.viewport.surface, {
             focus: () => { select(pane); focusPane(pane); }, bounds: () => pane.body.getBoundingClientRect() });
     }

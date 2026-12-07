@@ -5,6 +5,8 @@ import { cleanupReact, clickButton, mount, deferred } from './reactHarness'
 import { SearchPage } from '@renderer/features/search/SearchPage'
 import { WebGalleryPage } from '@renderer/web/WebGalleryPage'
 import { toMediaUrl } from '@renderer/web/media'
+import { ConfirmProvider } from '@renderer/app/providers/ConfirmProvider'
+import { ToastProvider } from '@renderer/app/providers/ToastProvider'
 
 vi.mock('@renderer/shared/api', async () => import('@renderer/web/api'))
 vi.mock('@renderer/shared/utils/media', async () => import('@renderer/web/media'))
@@ -34,6 +36,10 @@ beforeEach(() => {
 })
 afterEach(async () => { await cleanupReact(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals() })
 const flush = async () => { for (let i = 0; i < 25; i++) await Promise.resolve() }
+async function mountWebSearch() {
+    await mount(h(ConfirmProvider, null, h(ToastProvider, null, h(SearchPage, { Gallery: WebGalleryPage }))))
+    await act(flush)
+}
 async function setup(enabled = false) {
     let hidden = { hiddenPlatforms: [] as string[], hiddenTags: [] as string[] }
     const fetcher = vi.fn(async (path: string, options?: RequestInit): Promise<any> => {
@@ -57,11 +63,12 @@ async function setup(enabled = false) {
             ...(expanded ? Array.from({ length: 53 }, (_, i) => ({ id: 2, title: '묶음', revision: 4, sourceKind: 'local', createdAt: 1, fileCount: 53, galleryFileOffset: i, galleryFile: { id: 20 + i, title: '사진 ' + i, kind: 'image' } })) : [{ id: 2, title: '묶음', fileCount: 53, sourceKind: 'local', createdAt: 1 }]),
             ...Array.from({ length: 28 }, (_, i) => ({ id: i + 3, title: '사진 ' + i, fileCount: 1, createdAt: 1 }))
         ]
+        if (q.get('sort') === 'name') rows.sort((a, b) => (q.get('descending') === '1' ? -1 : 1) * a.title.localeCompare(b.title, 'ko'))
         const offset = Number(q.get('offset')), limit = Number(q.get('limit'))
         return json({ data: rows.slice(offset, offset + limit), total: rows.length, hasNextPage: offset + limit < rows.length, offset })
     })
     vi.stubGlobal('fetch', fetcher)
-    await mount(h(SearchPage, { Gallery: WebGalleryPage })); await act(flush)
+    await mountWebSearch()
     return fetcher
 }
 async function input(label: string, value: string, enter = false) {
@@ -137,6 +144,43 @@ it('renders the shared desktop search fields and compact card structure with HTT
     await clickButton('감상하기'); expect(document.querySelector('[aria-label="감상 1 "]')).not.toBeNull()
     await clickButton('감상 닫기'); await clickButton('영상 상세보기')
     expect(document.querySelector('[aria-label="파일 페이지"]')).not.toBeNull()
+})
+it('applies and remembers the web gallery layout and server sort through pagination and remount', async () => {
+    const fetcher = await setup()
+    await input('미디어 검색', '사진'); await act(async () => vi.advanceTimersByTimeAsync(310))
+    await clickButton('카드 보기'); await clickButton('자세히 보기')
+    expect(document.querySelector('[data-gallery-details-heading]')).not.toBeNull()
+    expect(document.querySelector('article')?.hasAttribute('data-gallery-details')).toBe(true)
+    expect(listQuery(fetcher).get('details')).toBe('1')
+    expect(listQuery(fetcher).get('q')).toBe('사진')
+
+    async function chooseOrder(label: string) {
+        await clickButton('정렬')
+        const option = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(button => button.textContent === label)!
+        await act(async () => option.click())
+    }
+    await chooseOrder('이름')
+    expect(listQuery(fetcher).get('sort')).toBe('name')
+    expect(listQuery(fetcher).get('descending')).toBe('0')
+    expect(document.querySelector('article')?.getAttribute('data-album-id')).toBe('2')
+    await chooseOrder('내림차순')
+    expect(listQuery(fetcher).get('descending')).toBe('1')
+    expect(document.querySelector('article')?.getAttribute('data-album-id')).toBe('1')
+    await intersect()
+    expect(listQuery(fetcher).get('offset')).toBe('24')
+    expect(listQuery(fetcher).get('sort')).toBe('name')
+    expect(listQuery(fetcher).get('descending')).toBe('1')
+    expect(listQuery(fetcher).get('details')).toBe('1')
+
+    await cleanupReact()
+    await mountWebSearch()
+    expect(document.querySelector('button[aria-label="자세히 보기"]')).not.toBeNull()
+    expect(listQuery(fetcher).get('details')).toBe('1')
+    expect(listQuery(fetcher).get('sort')).toBe('name')
+    expect(listQuery(fetcher).get('descending')).toBe('1')
+    await clickButton('자세히 보기'); await clickButton('카드 보기')
+    expect(listQuery(fetcher).has('details')).toBe(false)
+    expect(document.querySelector('[data-gallery-details]')).toBeNull()
 })
 it('applies separate tag, platform and author fields, AND/OR mode and reset through HTTP', async () => {
     const fetcher = await setup()
