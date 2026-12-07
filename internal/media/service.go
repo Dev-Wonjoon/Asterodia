@@ -40,6 +40,9 @@ type Filter struct {
 	CreatedTo       *int64   `json:"createdTo"`
 }
 type ListRequest struct {
+	// RefreshCount batches an already loaded gallery range in one read snapshot.
+	// Ordinary pagination retains the 200-row limit.
+	RefreshCount     int     `json:"refreshCount"`
 	Details          bool    `json:"details"`
 	Sort             string  `json:"sort"`
 	Descending       bool    `json:"descending"`
@@ -253,6 +256,12 @@ func (s *Service) List(ctx context.Context, req ListRequest) api.Result {
 	limit, err := pageBounds(req.Limit, req.Offset)
 	if err != nil {
 		return failure(err)
+	}
+	if req.RefreshCount != 0 {
+		if !req.Gallery || req.AnchorMediaID != 0 || req.RefreshCount < limit || req.RefreshCount > 10000 {
+			return failure(domainError("INVALID_ARGUMENT"))
+		}
+		limit = req.RefreshCount
 	}
 	where, args, err := filterSQL(req)
 	if err != nil {

@@ -19,11 +19,40 @@ button:focus-visible .action-content[data-display='details'] .action-label-text 
 .gallery-card-action.action-button { border-color: transparent; }
 .gallery-card-action.action-button:hover { background: var(--bg-hover); }
 .gallery-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
-.gallery-grid > article { width: 100%; max-width: 320px; }
-.gallery-grid > [data-gallery-key] > article { width: 100%; max-width: 320px; }
+.gallery-grid > article,
+.gallery-grid > [data-gallery-key] > article { width: 100%; }
+.gallery-grid > article:not([data-gallery-details]),
+.gallery-grid > [data-gallery-key] > article:not([data-gallery-details]) { max-width: 320px; }
 .gallery-card-utilities > button,
 .gallery-card-utilities > label { flex: 0 1 32px; width: 32px; min-width: 24px; height: 36px; min-height: 36px; padding: 0; }
+.gallery-detail-actions > button { flex-shrink: 0; }
+/* ActionButton's unlayered display rule must not override compact visibility. */
+.gallery-detail-actions > button:not(.gallery-card-action):not([data-card-menu]),
+.gallery-detail-actions > label { display: none; }
+.gallery-details-container { container: gallery-details / inline-size; }
+/* Query the list pane, so opening a detail panel also compacts the rows. */
+@container gallery-details (width < 900px) {
+    [data-gallery-details], [data-gallery-details-heading] { --gallery-details-columns: minmax(0,1fr) 64px 84px 144px 64px var(--gallery-detail-action-width,120px); }
+    [data-gallery-column='tag'] { display: none; }
+}
+@container gallery-details (width < 800px) {
+    [data-gallery-details], [data-gallery-details-heading] { --gallery-details-columns: minmax(0,1fr) 64px 84px 144px var(--gallery-detail-action-width,120px); }
+    [data-gallery-column='platform'] { display: none; }
+}
+@container gallery-details (width < 700px) {
+    [data-gallery-details], [data-gallery-details-heading] { --gallery-details-columns: minmax(0,1fr) 64px 144px var(--gallery-detail-action-width,120px); }
+    [data-gallery-column='size'] { display: none; }
+}
+@container gallery-details (width < 560px) {
+    [data-gallery-details], [data-gallery-details-heading] { --gallery-details-columns: minmax(0,1fr) 144px var(--gallery-detail-action-width,120px); }
+    [data-gallery-column='kind'] { display: none; }
+}
+@container gallery-details (width < 480px) {
+    [data-gallery-details], [data-gallery-details-heading] { --gallery-details-columns: minmax(0,1fr) var(--gallery-detail-action-width,120px); }
+    [data-gallery-column='registered'] { display: none; }
+}
 @media (pointer: coarse) {
+    .gallery-details-container { --gallery-detail-action-width: 156px; }
     .gallery-card-utilities > button,
     .gallery-card-utilities > label { flex-basis: 44px; width: 44px; min-width: 24px; height: 44px; }
     .gallery-card-utilities [role='menuitem'] { min-height: 44px; }

@@ -105,6 +105,21 @@ func TestGalleryExpansionAcrossAlbumsAndPages(t *testing.T) {
 	if public.Total != 55 || public.Offset != 24 || len(public.Data) != 24 || public.Data[0].GalleryFile == nil || public.Data[0].Offset != 23 {
 		t.Fatal(string(data))
 	}
+	code, _, data = f.request(t, "GET", fmt.Sprintf("/api/library?gallery=1&expanded=%d&limit=24&refreshCount=48", album), nil)
+	if code != 200 || strings.Contains(string(data), path) {
+		t.Fatalf("public refresh: %d %s", code, data)
+	}
+	if err := json.Unmarshal(data, &public); err != nil {
+		t.Fatal(err)
+	}
+	if len(public.Data) != 48 || public.Offset != 0 || public.Total != 55 {
+		t.Fatal(string(data))
+	}
+	for _, query := range []string{"gallery=1&refreshCount=-1", "gallery=1&refreshCount=10001", "gallery=1&refreshCount=bad", "gallery=0&refreshCount=48"} {
+		if code, _, _ := f.request(t, "GET", "/api/library?limit=24&"+query, nil); code != 400 {
+			t.Fatalf("invalid refresh accepted: %s => %d", query, code)
+		}
+	}
 	for _, asset := range []string{"/player.js", "/player.css", "/album-state.js"} {
 		if code, _, _ := f.request(t, "GET", asset, nil); code != 200 {
 			t.Fatal(asset, code)

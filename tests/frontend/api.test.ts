@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const bindings = vi.hoisted(() => ({
+    openExternalUrl: vi.fn(),
+    engineCheck: vi.fn(), engineUpdate: vi.fn(), engineRollback: vi.fn(), engineLicenses: vi.fn(),
     webStatus: vi.fn(), webStart: vi.fn(), webStop: vi.fn(), webRequireCode: vi.fn(),
     searchSuggest: vi.fn(),
     list: vi.fn(), edit: vi.fn(), enqueue: vi.fn(), run: vi.fn(), preview: vi.fn(), logs: vi.fn(), remove: vi.fn(),
     thumbnail: vi.fn(), path: vi.fn(), on: vi.fn(), importDatabase: vi.fn(), chooseFolder: vi.fn(), localGet: vi.fn(), localRun: vi.fn(), localCancel: vi.fn(), localRescan: vi.fn(), directories: vi.fn(), localPause: vi.fn(), localResume: vi.fn(), localFiles: vi.fn(), localRetry: vi.fn(), localExclude: vi.fn()
 }))
-vi.mock('@wailsio/runtime', () => ({ Events: { On: bindings.on } }))
+vi.mock('@wailsio/runtime', () => ({ Events: { On: bindings.on }, Browser: { OpenURL: bindings.openExternalUrl } }))
 vi.mock('@bindings/update', () => ({ Service: { Status: vi.fn(), Check: vi.fn(), Download: vi.fn(), Restart: vi.fn() } }))
 vi.mock('@bindings/filemove', () => ({ Service: { Create: vi.fn(), Get: vi.fn(), Run: vi.fn(), Pause: vi.fn(), Retry: vi.fn() } }))
 vi.mock('@bindings/mediaedit', () => ({ Service: { Prepare: vi.fn(), Create: vi.fn(), GetSession: vi.fn(), GetJob: vi.fn(), List: vi.fn(), Cancel: vi.fn(), Release: vi.fn(), ResultPath: vi.fn() } }))
@@ -16,11 +18,37 @@ vi.mock('@bindings/media', () => ({ Service: { List: bindings.list, Edit: bindin
 vi.mock('@bindings/thumbnail', () => ({ Service: { Get: bindings.thumbnail, GetDownloadPreview: vi.fn() } }))
 vi.mock('@bindings/settings', () => ({ Service: { GetDownloadPath: bindings.path } }))
 vi.mock('@bindings/desktop', () => ({ SystemService: { GetDoubleClickInterval: vi.fn() }, Service: { ImportDatabase: bindings.importDatabase } }))
-vi.mock('@bindings/engine', () => ({ Manager: {} }))
+vi.mock('@bindings/engine', () => ({ Manager: { CheckUpdates: bindings.engineCheck, Update: bindings.engineUpdate, Rollback: bindings.engineRollback, Licenses: bindings.engineLicenses } }))
 vi.mock('@bindings/localimport', () => ({ Service: { Choose: bindings.chooseFolder, Get: bindings.localGet, Run: bindings.localRun, Cancel: bindings.localCancel, Rescan: bindings.localRescan, Pause: bindings.localPause, Resume: bindings.localResume, Files: bindings.localFiles, Retry: bindings.localRetry, Exclude: bindings.localExclude } }))
 import { getApi } from '@renderer/shared/api'
 
 describe('Wails API boundary', () => {
+    it('hands the original web link to the system browser without normalization', async () => {
+        const url = 'https://youtu.be/raw_ID?t=42&list=A%2fb+Z#part'
+        await getApi().openExternalUrl(url)
+        expect(bindings.openExternalUrl).toHaveBeenCalledExactlyOnceWith(url)
+        bindings.openExternalUrl.mockClear()
+        await expect(getApi().openExternalUrl('file:///C:/private')).rejects.toThrow()
+        expect(bindings.openExternalUrl).not.toHaveBeenCalled()
+    })
+    it('preserves the bounded gallery refresh range and sort options at the native boundary', async () => {
+        const request = { gallery: true, limit: 24, offset: 0, refreshCount: 2400, expandedMediaIds: [7], sort: 'tag' as const, details: true }
+        const result = { ok: true, data: { data: [], total: 0, hasNextPage: false, offset: 0 } }
+        bindings.list.mockResolvedValue(result)
+        expect(await getApi().media.list(request)).toEqual(result)
+        expect(bindings.list).toHaveBeenCalledWith(request)
+    })
+    it('uses independent engine update bindings and returns installed license notices', async () => {
+        const releases = { 'yt-dlp': { latestVersion: '2026.12.06', available: true } }
+        bindings.engineCheck.mockResolvedValue(releases); bindings.engineUpdate.mockResolvedValue(true); bindings.engineRollback.mockResolvedValue(true)
+        bindings.engineLicenses.mockResolvedValue([{ name: 'yt-dlp', version: '2026.12.06' }])
+        expect(await getApi().checkEngineUpdates()).toEqual(releases)
+        expect(await getApi().updateEngine('yt-dlp', 'update-id')).toBe(true)
+        expect(await getApi().rollbackEngine('yt-dlp', 'rollback-id')).toBe(true)
+        expect(bindings.engineUpdate).toHaveBeenCalledWith('yt-dlp', 'update-id')
+        expect(bindings.engineRollback).toHaveBeenCalledWith('yt-dlp', 'rollback-id')
+        expect(await getApi().getEngineLicenses()).toEqual([{ name: 'yt-dlp', version: '2026.12.06' }])
+    })
     it('passes connection code preference changes to the desktop service', async () => {
         const result = { ok: true, data: { running: false, requireCode: false, url: 'http://127.0.0.1:9246', error: null } }
         bindings.webRequireCode.mockResolvedValue(result)

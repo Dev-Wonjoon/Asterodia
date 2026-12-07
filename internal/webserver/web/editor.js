@@ -71,7 +71,7 @@ export class FrameRanges {
     }
     toJSON() { return this.ranges; }
 }
-export function mountRangeControl(host, { label, count, values, change, format }) {
+export function mountRangeControl(host, { label, count, values, change, format, seek, position }) {
     const doc = host.ownerDocument, root = doc.createElement('section');
     const readLabel = typeof label === 'function' ? label : () => label;
     root.className = 'sbe-trim-range';
@@ -89,6 +89,24 @@ export function mountRangeControl(host, { label, count, values, change, format }
     selected.className = 'sbe-range-selection';
     const marker = doc.createElement('div');
     marker.className = 'sbe-range-marker';
+    if (seek) {
+        track.classList.add('is-seekable');
+        marker.classList.add('is-playhead');
+        marker.tabIndex = 0;
+        marker.setAttribute('role', 'slider');
+        marker.setAttribute('aria-orientation', 'horizontal');
+        marker.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowDown ArrowRight ArrowUp Home End');
+        bindAttribute(marker, 'aria-label', () => translate('editor.currentFrame'));
+        marker.addEventListener('keydown', event => {
+            if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+            event.preventDefault(); event.stopPropagation();
+            const max = Math.max(0, count() - 1);
+            const current = position?.() ?? 0;
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? max : current + (['ArrowRight', 'ArrowUp'].includes(event.key) ? 1 : -1);
+            const n = clamp(next, 0, max);
+            seek(n); update(n);
+        });
+    }
     track.append(selected, marker);
     root.append(track);
     const handles = {};
@@ -127,7 +145,7 @@ export function mountRangeControl(host, { label, count, values, change, format }
             before = null;
         });
     }
-    function update(current = null) {
+    function update(current = position?.() ?? null) {
         const max = Math.max(1, count()), [start, end] = values();
         selected.style.left = start / max * 100 + '%';
         selected.style.width = (end - start) / max * 100 + '%';
@@ -142,10 +160,30 @@ export function mountRangeControl(host, { label, count, values, change, format }
         bindText(value, () => format(start) + ' – ' + format(end));
         marker.hidden = current === null;
         marker.style.left = (current || 0) / max * 100 + '%';
+        if (seek) {
+            marker.setAttribute('aria-valuemin', '0');
+            marker.setAttribute('aria-valuemax', String(Math.max(0, max - 1)));
+            marker.setAttribute('aria-valuenow', String(clamp(current || 0, 0, max - 1)));
+            marker.setAttribute('aria-valuetext', format(current || 0));
+        }
     }
     let drag = null;
+    function seekAt(event) {
+        const n = clamp((event.clientX - drag.left) / drag.width * count(), 0, Math.max(0, count() - 1));
+        seek(n); update(n);
+    }
     track.addEventListener('pointerdown', event => {
-        if (event.button !== 0 || !event.target.closest('.sbe-range-handle')) return;
+        if (event.button !== 0) return;
+        if (!event.target.closest('.sbe-range-handle')) {
+            if (!seek) return;
+            const rect = track.getBoundingClientRect();
+            if (!rect.width) return;
+            drag = { id: event.pointerId, seek: true, left: rect.left, width: rect.width };
+            track.setPointerCapture(event.pointerId);
+            marker.focus({ preventScroll: true });
+            seekAt(event); event.preventDefault();
+            return;
+        }
         const rect = track.getBoundingClientRect(), [start, end] = values(), max = Math.max(1, count());
         const left = rect.left + start / max * rect.width, right = rect.left + end / max * rect.width;
         // At almost identical positions, drag left to grab start and right to grab end.
@@ -158,6 +196,7 @@ export function mountRangeControl(host, { label, count, values, change, format }
     });
     track.addEventListener('pointermove', event => {
         if (!drag || drag.id !== event.pointerId || !drag.width) return;
+        if (drag.seek) { seekAt(event); return; }
         const dx = event.clientX - drag.x;
         if (!drag.side && Math.abs(dx) < 2) return;
         if (!drag.side) { drag.side = dx < 0 ? 'start' : 'end'; handles[drag.side].focus(); }
@@ -174,6 +213,7 @@ export function mountRangeControl(host, { label, count, values, change, format }
     }
     track.addEventListener('pointerup', finishDrag);
     track.addEventListener('pointercancel', finishDrag);
+    track.addEventListener('lostpointercapture', finishDrag);
     host.append(root);
     update();
     return { root, update };
@@ -357,6 +397,7 @@ export function mountMediaEditor(host, options) {
             return;
         bindText(message, () => translateMessage(text));
         message.setAttribute('role', error ? 'alert' : 'status');
+        scheduleLayout();
         if (exportDialog.open) {
             bindText(exportNotice, () => error ? translateMessage(text) : '');
             exportNotice.hidden = !error;
@@ -693,7 +734,13 @@ export function mountMediaEditor(host, options) {
     editorBody.prepend(frameAside);
     gifWorkspace.append(editMain);
     workspace.append(gifWorkspace);
-    const clipControl = mountRangeControl(workspace, { label: () => translate("editor.rangeToKeep"), count: () => editableCount(session), values: () => [clipStart, clipEnd || editableCount(session)], format: n => frameLabel(n), change: (a, b, side, done, previous) => {
+    const clipControl = mountRangeControl(workspace, { label: () => translate("editor.rangeToKeep"), count: () => editableCount(session), values: () => [clipStart, clipEnd || editableCount(session)], format: n => frameLabel(n),
+        position: () => timeMode(session) && source ? Math.round((source.currentTime - session.options.start) * 1000) : current,
+        seek: n => {
+            if (session?.state !== 'ready') return;
+            if (timeMode(session) && source) { source.pause(); source.currentTime = frameTime(n); }
+            else seekFrame(n);
+        }, change: (a, b, side, done, previous) => {
             stopPlayback();
             clipStart = a;
             clipEnd = b;
@@ -721,7 +768,7 @@ export function mountMediaEditor(host, options) {
             void requestTiming(b);
         } });
     clipControl.root.hidden = true;
-    sourceSurface.insertBefore(clipControl.root, sourceSurface.children[1]);
+    player.prepend(clipControl.root);
     sourceSurface.insertBefore(sourceRange.root, sourceSurface.children[1]);
     const stage = node('canvas', undefined, 'sbe-stage');
     stage.tabIndex = 0;
@@ -730,11 +777,23 @@ export function mountMediaEditor(host, options) {
     const cropSurface = node('section', undefined, 'sbe-crop-surface');
     bindAttribute(cropSurface, 'aria-label', () => translate("editor.cropEditing"));
     cropSurface.hidden = true;
-    const editTools = node('aside', undefined, 'sbe-edit-tools'); editTools.hidden = true;
+    const editTools = node('details', undefined, 'sbe-edit-tools'); editTools.hidden = true;
     bindAttribute(editTools, 'aria-label', () => translate('editor.frameEditing'));
-    editTools.append(cropSurface, gifWorkspace); sourceSurface.append(editTools);
+    const editToolsToggle = node('summary', () => translate('editor.editOptions'));
+    const editToolsBody = node('div', undefined, 'sbe-edit-tools-body');
+    editTools.append(editToolsToggle, editToolsBody);
+    editToolsBody.append(cropSurface, gifWorkspace);
     const frameSetup = node('details', undefined, 'sbe-frame-setup');
-    frameSetup.append(node('summary', () => translate('editor.frameSetup'))); editTools.append(frameSetup);
+    frameSetup.append(node('summary', () => translate('editor.frameSetup'))); editToolsBody.append(frameSetup);
+    editTools.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && editTools.open && !isComposing(event)) {
+            event.preventDefault(); event.stopPropagation();
+            editTools.open = false; editToolsToggle.focus({ preventScroll: true });
+        }
+    });
+    dialog.addEventListener('click', event => {
+        if (editTools.open && !editTools.contains(event.target)) editTools.open = false;
+    });
     playerViewport.append(stage);
     const magnifier = node('div', undefined, 'sbe-magnifier');
     magnifier.hidden = true;
@@ -834,16 +893,7 @@ export function mountMediaEditor(host, options) {
     const previousFrame = button(() => (translate("editor.previousFrame")), () => { seekFrame(Math.max(0, current - 1)); }, frameActions);
     const nextFrame = button(() => (translate("editor.nextFrame")), () => { seekFrame(Math.min(session.frameCount - 1, current + 1)); }, frameActions);
     const position = node('span');
-    frameActions.append(position);
-    const frameSlider = node('input');
-    frameSlider.type = 'range';
-    frameSlider.min = '0';
-    bindAttribute(frameSlider, 'aria-label', () => translate("editor.currentFrame"));
-    frameSlider.addEventListener('input', () => {
-        if (timeMode(session) && source) { source.pause(); source.currentTime = frameTime(+frameSlider.value); }
-        else seekFrame(+frameSlider.value);
-    });
-    player.append(frameSlider);
+    frameActions.append(position, editTools);
     const rangeActions = node('div', undefined, 'sbe-actions');
     const rangeSelection = node('details', undefined, 'sbe-frame-range-details');
     rangeSelection.append(node('summary', () => translate('editor.selectFrameRange')));
@@ -887,7 +937,7 @@ export function mountMediaEditor(host, options) {
         appliedCrop = { ...crop };
         remember(before);
         report(translate("editor.appliedTheSameCropAreaToAllRetainedFrames"));
-    }, cropFields, 'sbe-primary');
+    }, frameActions, 'sbe-primary sbe-apply-crop');
     const cropState = node('p', '', 'sbe-hint');
     cropFields.append(cropState);
     const grid = node('nav', undefined, 'sbe-frames');
@@ -929,7 +979,7 @@ export function mountMediaEditor(host, options) {
                     return;
                 current = index;
                 void paint();
-                bindText(position, () => framePosition(index)); frameSlider.value = String(index);
+                bindText(position, () => framePosition(index));
                 clipControl.update(index);
                 const row = navScrollFor(index), viewport = grid.clientHeight || 320;
                 if (row < grid.scrollTop) grid.scrollTop = row;
@@ -969,17 +1019,35 @@ export function mountMediaEditor(host, options) {
         drawPreview(source);
         if (!source.paused) playTimer = setTimeout(paintQuickPreview, 33);
     }
+    let playbackFrame = null;
+    function followPlayback() {
+        playbackFrame = null;
+        if (dead || !source || !timeMode(session)) return;
+        clipControl.update();
+        if (!source.paused) playbackFrame = view.requestAnimationFrame(followPlayback);
+    }
+    function stopFollowingPlayback() {
+        if (playbackFrame !== null) view.cancelAnimationFrame(playbackFrame);
+        playbackFrame = null;
+    }
     source?.addEventListener('play', () => {
         bindText(play, () => translate('editor.stopPlayback'));
+        stopFollowingPlayback(); followPlayback();
         clearTimeout(playTimer); paintQuickPreview();
     });
-    source?.addEventListener('pause', () => { clearTimeout(playTimer); bindText(play, () => translate('editor.player.play')); });
-    source?.addEventListener('seeked', () => { if (playerMode === 'result' && session?.options.quickVideo) paintQuickPreview(); });
+    source?.addEventListener('pause', () => { stopFollowingPlayback(); clearTimeout(playTimer); bindText(play, () => translate('editor.player.play')); });
+    source?.addEventListener('seeked', () => {
+        if (timeMode(session)) {
+            clipControl.update();
+            bindText(position, () => formatEditTime(source.currentTime));
+        }
+        if (playerMode === 'result' && session?.options.quickVideo) paintQuickPreview();
+    });
     source?.addEventListener('timeupdate', () => {
         if (!session || !timeMode(session)) return;
         if (!source.paused && source.currentTime >= frameTime(clipEnd)) source.currentTime = frameTime(clipStart);
         bindText(position, () => formatEditTime(source.currentTime));
-        frameSlider.value = String(Math.round((source.currentTime - session.options.start) * 1000));
+        clipControl.update();
     });
     let layoutFrame = null, lastPreview = null;
     function fitCanvas(canvas, width, height) {
@@ -994,10 +1062,21 @@ export function mountMediaEditor(host, options) {
         canvas.style.height = size.height + 'px';
         return size;
     }
+    function fitPlayerViewport() {
+        if (currentTab !== 'edit' || editorBody.hidden || player.parentElement !== playerHome || !mainPane.clientHeight) return;
+        const pane = mainPane.getBoundingClientRect(), viewport = playerViewport.getBoundingClientRect(), contents = content.getBoundingClientRect();
+        if (!viewport.width || !contents.height) return;
+        const above = viewport.top - pane.top + mainPane.scrollTop;
+        const below = Math.max(0, contents.bottom - viewport.bottom);
+        const height = Math.max(160, Math.floor(mainPane.clientHeight - above - below));
+        playerHome.style.setProperty('--sbe-player-height', height + 'px');
+    }
     function updateLayout() {
         layoutFrame = null;
-        if (dead || !session || session.state !== 'ready' || session.options.kind === 'trim')
+        if (dead || !session || session.state !== 'ready')
             return;
+        fitPlayerViewport();
+        if (session.options.kind === 'trim') return;
         fitCanvas(stage, session.width, session.height);
         if (lastPreview?.sessionId === session.id)
             drawPreview(lastPreview.image);
@@ -1012,7 +1091,10 @@ export function mountMediaEditor(host, options) {
     resizeObserver?.observe(editorBody);
     resizeObserver?.observe(mainPane);
     resizeObserver?.observe(grid);
+    resizeObserver?.observe(content);
+    resizeObserver?.observe(playerViewport);
     view.addEventListener('resize', scheduleLayout);
+    mainPane.addEventListener('toggle', scheduleLayout, true);
     const qualityBox = node('section', undefined, 'sbe-quality');
     // The native dialog keeps the editor inert and traps focus while exporting.
     const exportDialog = node('dialog', undefined, 'sbe-export-dialog');
@@ -1393,6 +1475,7 @@ export function mountMediaEditor(host, options) {
         actualMode.setAttribute('aria-pressed', String(actualPreview));
         stage.hidden = !canCrop || !editing || actualPreview;
         cropSurface.hidden = stage.hidden;
+        applyCrop.hidden = !canCrop || actualPreview || exportDialog.open;
         previewCanvas.hidden = !ready || trim || playerMode !== 'result' || actualPreview;
         sampleResult.hidden = !actualPreview;
         if (source) {
@@ -1400,12 +1483,10 @@ export function mountMediaEditor(host, options) {
             source.hidden = actualPreview || session && session.fileId !== file?.id || ready && !trim && (!timed || playerMode === 'result' || quickCrop);
         }
         frameActions.hidden = !ready || actualPreview || Boolean(timed && !source);
-        frameSlider.hidden = frameActions.hidden;
         previousFrame.hidden = nextFrame.hidden = Boolean(timed);
         play.disabled = !ready;
         if (timed) {
-            frameSlider.max = String(Math.max(0, editableCount(session) - 1));
-            frameSlider.value = String(Math.round(((source?.currentTime || 0) - session.options.start) * 1000));
+            clipControl.update();
             bindText(position, () => formatEditTime(source?.currentTime || 0));
             if (session.options.quickVideo && playerMode === 'result' && !actualPreview) paintQuickPreview();
         }
@@ -1925,6 +2006,7 @@ export function mountMediaEditor(host, options) {
     function sync() {
         if (dead)
             return;
+        scheduleLayout();
         const picking = !formatSelected && (Boolean(file) || Boolean(session));
         dialog.classList.toggle('is-picking-format', picking);
         formatChooser.hidden = !picking;
@@ -1964,8 +2046,7 @@ export function mountMediaEditor(host, options) {
         const trimMode = (quick ? kind.value : session?.options.kind ?? kind.value) === 'trim';
         const cropEditing = (frameEditing || quick && quickCrop && !trimMode) && playerMode === 'edit' && !exportDialog.open;
         const hasTools = frameEditing || quick && quickCrop && !trimMode;
-        sourceSurface.classList.toggle('has-tools', hasTools);
-        editTools.hidden = !hasTools;
+        editTools.hidden = !hasTools || exportDialog.open;
         setup.classList.toggle('is-ready', session?.state === 'ready');
         frameSetup.hidden = !frameEditing;
         const setupParent = frameEditing ? frameSetup : panels.edit;
@@ -2039,7 +2120,7 @@ export function mountMediaEditor(host, options) {
         effort.disabled = qualityBlocked || preset.value !== 'custom' || kind.value === 'webp' && compression.value !== 'lossless' && webpPreset.value !== 'none';
         webpPreset.disabled = qualityBlocked || compression.value === 'lossless';
         resourceBox.hidden = !api.resources;
-        clipControl.update(current);
+        clipControl.update();
         if (ready && quick) {
             start.value = String(frameTime(clipStart)); end.value = String(frameTime(clipEnd));
             bindText(applyCrop, () => translate("editor.applyCrop"));
@@ -2062,8 +2143,6 @@ export function mountMediaEditor(host, options) {
             for (const key of Object.keys(cropInputs))
                 if (doc.activeElement !== cropInputs[key])
                     cropInputs[key].value = String(crop[key]);
-            frameSlider.max = String(session.frameCount - 1);
-            frameSlider.value = String(current);
             bindText(position, () => framePosition(current));
             clipControl.update(current);
             bindText(cropState, () => JSON.stringify(crop) === JSON.stringify(appliedCrop) ? translate("editor.pxAppliedToAllFrames", { width: appliedCrop?.width, height: appliedCrop?.height }) : translate("editor.afterChangingTheCropApplyItToAllFrames"));
@@ -2396,10 +2475,12 @@ export function mountMediaEditor(host, options) {
         view.removeEventListener('pointercancel', cancelFramePointer); view.removeEventListener('blur', cancelFramePointer);
         paintSerial++;
         stopPlayback();
+        stopFollowingPlayback();
         clearTimeout(pollTimer);
         clearTimeout(resourceTimer);
         clearTimeout(navTimer);
         view.removeEventListener('resize', scheduleLayout);
+        mainPane.removeEventListener('toggle', scheduleLayout, true);
         resizeObserver?.disconnect();
         if (layoutFrame !== null)
             view.cancelAnimationFrame(layoutFrame);

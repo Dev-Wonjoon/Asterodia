@@ -12,6 +12,8 @@ import '../styles/index.css'
 import './web.css'
 import { LanguageSelect } from '@renderer/shared/i18n/LanguageSelect'
 import { BrandMark } from '@renderer/shared/components/BrandMark'
+import { ConfirmProvider } from '@renderer/app/providers/ConfirmProvider'
+import { ToastProvider } from '@renderer/app/providers/ToastProvider'
 
 function WebApp() {
     const codeRequired = useCodeRequired()
@@ -36,4 +38,4 @@ function WebApp() {
         <main className="min-h-0 flex-1">{page === 'downloads' ? <WebDownloadPage onGallery={() => setPage('gallery')} /> : <SearchPage Gallery={WebGalleryPage} />}</main>
     </div>
 }
-createRoot(document.getElementById('root')!).render(<WebAccessGate><WebApp /></WebAccessGate>)
+createRoot(document.getElementById('root')!).render(<ConfirmProvider><ToastProvider><WebAccessGate><WebApp /></WebAccessGate></ToastProvider></ConfirmProvider>)

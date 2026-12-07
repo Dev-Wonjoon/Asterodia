@@ -1,4 +1,5 @@
 import { translate } from '@renderer/shared/i18n'
+import { openBrowserLink } from '@renderer/shared/utils/externalLink'
 import type { MediaApi } from '@contracts/media-api'
 import type { MediaEditApi } from '@contracts/media-edit-api'
 import type { MediaFileDto, MediaFilter, MediaSummaryDto, MediaDetailDto, MediaResult, MediaPage, ContentFilters } from '@contracts/media-v2'
@@ -46,6 +47,7 @@ const media: MediaApi = {
     list: (value = {}) => result(async () => {
         const query = filterParameters(value.filter)
         query.set('limit', String(value.limit ?? 24)); query.set('offset', String(value.offset ?? 0))
+        if (value.refreshCount) query.set('refreshCount', String(value.refreshCount))
         query.set('gallery', value.gallery ? '1' : '0'); query.set('expanded', (value.expandedMediaIds ?? []).join(','))
         if (value.galleryView) query.set('galleryView', value.galleryView)
         if (value.sort) query.set('sort', value.sort)
@@ -97,6 +99,7 @@ async function readContentFilters() {
     return request<ContentFilters & { csrf?: string }>('/api/content-filters')
 }
 const api = {
+    openExternalUrl: openBrowserLink,
     media, mediaEdit, showItemInFolder: async () => {},
     getContentFilters: async (): Promise<ContentFilters> => {
         const value = await readContentFilters()

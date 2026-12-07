@@ -23,7 +23,7 @@ func publicSummary(row map[string]any) map[string]any {
 	}
 	result["parentId"] = row["parentId"]
 	result["childAlbumCount"] = row["childAlbumCount"]
-	for _, key := range []string{"byteSize", "fileCreatedAt", "platformNames", "tagNames"} {
+	for _, key := range []string{"requestUrl", "byteSize", "fileCreatedAt", "platformNames", "tagNames"} {
 		if value, ok := row[key]; ok {
 			result[key] = value
 		}
@@ -84,8 +84,9 @@ func apiError(w http.ResponseWriter, r *http.Request, result api.Result) bool {
 func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 	limit, e1 := integer(r, "limit", 24)
 	offset, e2 := integer(r, "offset", 0)
+	refreshCount, e3 := integer(r, "refreshCount", 0)
 	q := r.URL.Query().Get("q")
-	if e1 != nil || e2 != nil || limit < 1 || limit > 100 || offset < 0 || len(q) > 1000 {
+	if e1 != nil || e2 != nil || e3 != nil || limit < 1 || limit > 100 || offset < 0 || refreshCount < 0 || refreshCount > 10000 || len(q) > 1000 {
 		http.Error(w, "조회 범위를 확인하세요", 400)
 		return
 	}
@@ -113,7 +114,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "앨범을 확인하세요", 400)
 		return
 	}
-	result := s.library.List(ctx, media.ListRequest{Limit: limit, Offset: offset, Filter: filter, Gallery: r.URL.Query().Get("gallery") == "1", AlbumCards: r.URL.Query().Get("albumCards") == "1", ExpandedMediaIDs: expanded, AnchorMediaID: int64(anchor), Sort: r.URL.Query().Get("sort"), Descending: r.URL.Query().Get("descending") == "1", Details: r.URL.Query().Get("details") == "1", GalleryView: r.URL.Query().Get("galleryView")})
+	result := s.library.List(ctx, media.ListRequest{Limit: limit, RefreshCount: refreshCount, Offset: offset, Filter: filter, Gallery: r.URL.Query().Get("gallery") == "1", AlbumCards: r.URL.Query().Get("albumCards") == "1", ExpandedMediaIDs: expanded, AnchorMediaID: int64(anchor), Sort: r.URL.Query().Get("sort"), Descending: r.URL.Query().Get("descending") == "1", Details: r.URL.Query().Get("details") == "1", GalleryView: r.URL.Query().Get("galleryView")})
 	if apiError(w, r, result) {
 		return
 	}

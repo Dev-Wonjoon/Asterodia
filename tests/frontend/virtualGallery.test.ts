@@ -32,14 +32,14 @@ beforeEach(() => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
         const root = this.closest<HTMLElement>('[data-scroll]')
         if (this.hasAttribute('data-scroll')) return new DOMRect(0, 0, width, 600)
-        if (this.hasAttribute('data-grid')) return new DOMRect(0, 100 - (root?.scrollTop ?? 0), width, Number.parseFloat(this.style.height) || 0)
-        if (this.hasAttribute('data-gallery-key')) return new DOMRect(Number.parseFloat(this.style.left), 100 - (root?.scrollTop ?? 0) + Number.parseFloat(this.style.top), Number.parseFloat(this.style.width), cardHeight)
+        if (this.hasAttribute('data-grid')) return new DOMRect(0, 100 - (root?.scrollTop ?? 0), Math.max(width, Number.parseFloat(this.style.minWidth) || 0), Number.parseFloat(this.style.height) || 0)
+        if (this.hasAttribute('data-gallery-key')) return new DOMRect(Number.parseFloat(this.style.left), 100 - (root?.scrollTop ?? 0) + Number.parseFloat(this.style.top), this.style.width === '100%' ? this.parentElement!.getBoundingClientRect().width : Number.parseFloat(this.style.width), cardHeight)
         return new DOMRect()
     })
 })
 afterEach(async () => { await cleanupReact(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-function Harness({ count = 1000 }: { count?: number }) {
+function Harness({ count = 1000, mode = 'cards' }: { count?: number; mode?: 'cards' | 'details' }) {
     const [items, setItems] = useState(() => rows(count))
     const [disabled, setDisabled] = useState(false)
     disableCards = setDisabled
@@ -47,7 +47,7 @@ function Harness({ count = 1000 }: { count?: number }) {
     changeRows = change => setItems(change)
     const root = useRef<HTMLDivElement>(null), blocked = useRef(false), geometry = useRef<GalleryGeometry | null>(null)
     selection = useGallerySelection(items, blocked, root, 'same', geometry)
-    virtual = useVirtualGallery(selection.gridRef, root, items.map(galleryDisplayKey), geometry)
+    virtual = useVirtualGallery(selection.gridRef, root, items.map(galleryDisplayKey), geometry, mode)
     useGalleryKeyboardFocus(selection.gridRef, items, virtual.indices.join(','))
     return h('div', { ref: root, 'data-scroll': true },
         h('div', { ref: selection.gridRef, 'data-grid': true, style: virtual.style }, virtual.indices.map(index => {
@@ -83,6 +83,26 @@ it('bounds mounted cards and thumbnails across repeated scrolling through 10,000
     }
     expect(firstImage.isConnected).toBe(false)
     expect(cards()[0].dataset.albumId).toBe('0')
+})
+
+it('keeps detail slots at the full grid width through large-window and narrow-window resizes', async () => {
+    width = 2400; cardHeight = 64
+    await mount(h(Harness, { count: 10000, mode: 'details' }))
+    expect(virtual.columns).toBe(1)
+    expect(cards().length).toBeLessThan(20)
+    for (const viewport of [1400, 3000, 800, 360, 2560]) {
+        width = viewport
+        await act(async () => { for (const observer of [...observers]) observer.callback([], {} as ResizeObserver) })
+        await tick()
+        const grid = document.querySelector<HTMLElement>('[data-grid]')!
+        const slot = document.querySelector<HTMLElement>('[data-gallery-key]')!
+        expect(slot.style.width).toBe('100%')
+        expect(slot.getBoundingClientRect().width).toBe(grid.getBoundingClientRect().width)
+        expect(grid.getBoundingClientRect().width).toBe(viewport)
+        expect(cards().length).toBeLessThan(20)
+    }
+    await scroll(320000)
+    expect(cards().length).toBeLessThan(20)
 })
 it('preserves offscreen selections and Shift ranges while remounting cards', async () => {
     await mount(h(Harness))

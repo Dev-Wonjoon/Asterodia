@@ -1,4 +1,5 @@
-import { Window } from "@wailsio/runtime";
+import { Browser, Window } from "@wailsio/runtime";
+import { externalWebLink } from '@renderer/shared/utils/externalLink'
 import type { CookieState } from "@contracts/cookie-api";
 import type { CookieState as CookieTransport } from "../../../bindings/github.com/Dev-Wonjoon/Asterodia/internal/settings/models";
 import { translate } from '@renderer/shared/i18n'
@@ -159,6 +160,10 @@ const api: AppApi = {
     },
     getDownloadPreview: ThumbnailService.GetDownloadPreview,
     showItemInFolder: SettingsService.ShowItemInFolder,
+    openExternalUrl: async url => {
+        if (!externalWebLink(url)) throw new Error('Invalid web link')
+        await Browser.OpenURL(url)
+    },
     getDoubleClickInterval: SystemService.GetDoubleClickInterval,
     getDownloadPath: SettingsService.GetDownloadPath,
     getWorkingDirectory: SettingsService.GetWorkingDirectory,
@@ -187,11 +192,14 @@ const api: AppApi = {
     },
     installEngine: (name, installId = crypto.randomUUID()) =>
         EngineManager.Install(name, installId),
+    checkEngineUpdates: async () => wire(await EngineManager.CheckUpdates()) ?? {},
+    updateEngine: (name, installId = crypto.randomUUID()) => EngineManager.Update(name, installId),
+    rollbackEngine: (name, installId = crypto.randomUUID()) => EngineManager.Rollback(name, installId),
     onEngineInstallProgress: (listener) =>
         Events.On("engine:install-progress", (event) => {
             listener(event.data);
         }),
-    getEngineLicenses: async () => (await SettingsService.GetEngineLicenses()) ?? [],
+    getEngineLicenses: async () => (await EngineManager.Licenses()) ?? [],
     getCookieBrowser: SettingsService.GetCookieBrowser,
     setCookieBrowser: SettingsService.SetCookieBrowser,
     getCookieFilePath: SettingsService.GetCookieFilePath,

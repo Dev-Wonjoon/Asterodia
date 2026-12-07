@@ -4,6 +4,8 @@ import type { MediaSummaryDto } from '@contracts/media-v2'
 import { MediaPreview } from '@renderer/shared/components/media/MediaPreview'
 import { Music2, Pin } from 'lucide-react'
 import { GalleryDetailCells, detailColumns } from './GalleryDetailCells'
+import { GALLERY_DETAILS_MIN_WIDTH, GALLERY_DETAILS_ROW_HEIGHT } from './galleryLayout'
+import { PlatformLink, platformLinkNames } from './PlatformLink'
 
 export const galleryGridClass = 'gallery-grid grid items-start gap-4'
 
@@ -39,6 +41,7 @@ export function GalleryCard({ media, previewPath, resolveUrl, selected, active, 
         ? media.galleryFile.extension || (extensionIndex > 0 ? filename.slice(extensionIndex + 1) : media.galleryFile.detectedFormat)
         : media.extension)?.toUpperCase() || '—'
     const isAudio = media.galleryFile?.kind === 'audio' || (!media.galleryFile && (media.cover?.kind === 'audio' || extension === 'MP3'))
+    const platforms = platformLinkNames(media.platformNames, media.requestUrl)
     const draggable = Boolean(onAlbumDragStart) && !viewDisabled && media.fileCount > 0
     function openCardMenu(card: HTMLElement): boolean {
         const trigger = card.querySelector<HTMLButtonElement>('[data-card-menu]')
@@ -47,7 +50,7 @@ export function GalleryCard({ media, previewPath, resolveUrl, selected, active, 
         trigger.dispatchEvent(event)
         return event.defaultPrevented
     }
-    return <article data-album-id={media.id} data-selection-key={selectionKey} data-selected={selected || undefined} data-detail-trigger
+    return <article data-gallery-details={details || undefined} data-album-id={media.id} data-selection-key={selectionKey} data-selected={selected || undefined} data-detail-trigger
         draggable={onAlbumDragStart ? draggable : undefined} data-album-draggable={draggable || undefined}
         onClickCapture={event => {
             if (onSelect && !viewDisabled && event.detail === 1 && !(event.target as Element).closest('input,label,a,[data-action-boundary],button:not([data-card-select])')) {
@@ -77,8 +80,8 @@ export function GalleryCard({ media, previewPath, resolveUrl, selected, active, 
         data-album-drop-id={onAlbumDrop ? media.id : undefined} data-drop-active={albumDropActive || undefined}
         onClick={event => { if (onSelect && event.detail < 2 && !viewDisabled && !(event.target as Element).closest('button,input,label,a,[data-action-boundary]')) onSelect(event) }}
         onDoubleClick={event => { if ((onSelect || onOpen) && !viewDisabled && (onOpen || media.fileCount > 0) && !event.ctrlKey && !event.metaKey && !event.shiftKey && !(event.target as Element).closest('input,label,[data-action-boundary],button:not([data-card-select])')) (onOpen ?? onView)() }}
-        style={details ? { gridTemplateColumns: detailColumns } : undefined}
-        className={(details ? 'relative grid h-16 min-w-[1184px] items-center border-b bg-[var(--bg-sidebar)] text-left ' : 'motion-card relative min-w-0 rounded-xl border bg-[var(--bg-sidebar)] text-left ') + (onSelect ? 'select-none ' : '') + (albumDropActive || selected ? 'border-[var(--color-primary)] ring-2 ring-inset ring-[var(--color-primary)]' : active ? 'border-[var(--color-primary)]' : 'border-[var(--border-line)]')}>
+        style={details ? { gridTemplateColumns: detailColumns, minWidth: GALLERY_DETAILS_MIN_WIDTH, height: GALLERY_DETAILS_ROW_HEIGHT } : undefined}
+        className={(details ? 'relative grid items-center border-b bg-[var(--bg-sidebar)] text-left ' : 'motion-card relative min-w-0 rounded-xl border bg-[var(--bg-sidebar)] text-left ') + (onSelect ? 'select-none ' : '') + (albumDropActive || selected ? 'border-[var(--color-primary)] ring-2 ring-inset ring-[var(--color-primary)]' : active ? 'border-[var(--color-primary)]' : 'border-[var(--border-line)]')}>
         {albumDropActive && <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-[var(--bg-app)]/80 p-3">
             <span className="rounded-lg bg-[var(--color-primary)] px-3 py-2 text-sm font-semibold text-white">{translate("gallery.album.add")}</span>
         </div>}
@@ -103,7 +106,10 @@ export function GalleryCard({ media, previewPath, resolveUrl, selected, active, 
                 {media.galleryFile ? `${media.title} · ${(media.galleryFileOffset ?? 0) + 1} / ${media.fileCount}` : '· ' + translate("gallery.files.count", { count: media.fileCount })}
             </span></p>
             <p className="flex min-w-0 items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-                <span className="min-w-0 truncate">{extension}</span>
+                <span className="flex min-w-0 items-center gap-1">
+                    {platforms.length > 0 && <PlatformLink compact names={platforms} url={media.requestUrl} disabled={viewDisabled} className="text-[var(--text-muted)]" />}
+                    <span className="truncate">{extension}</span>
+                </span>
                 <span className="shrink-0">{new Date(media.createdAt).toLocaleDateString(getLocale())}</span>
             </p>
         </div>

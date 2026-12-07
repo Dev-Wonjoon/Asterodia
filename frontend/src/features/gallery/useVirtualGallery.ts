@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
+import { GALLERY_DETAILS_MIN_WIDTH, GALLERY_DETAILS_ROW_HEIGHT } from './galleryLayout'
 
 const GAP = 16
 const OVERSCAN = 2
@@ -49,7 +50,7 @@ export function useVirtualGallery(
             const value = slot.getBoundingClientRect().height
             if (value > 0) { height = Math.max(height, value); heights.current.set(slot.dataset.galleryKey!, value) }
         }
-        const pitch = details ? 64 : (height || cardWidth * 9 / 16 + 156) + gap
+        const pitch = details ? GALLERY_DETAILS_ROW_HEIGHT : (height || cardWidth * 9 / 16 + 156) + gap
         const gridTop = grid.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop - root.clientTop
         // Preserve the visible card when width, language or card height changes.
         if (root.scrollTop > gridTop && (resized || Math.abs(pitch - previous.pitch) > 0.5)) {
@@ -82,7 +83,7 @@ export function useVirtualGallery(
         const { width, columns, pitch } = current.current
         const slotWidth = (width + gap) / columns
         return new DOMRect(origin.left + index % columns * slotWidth, origin.top + Math.floor(index / columns) * pitch,
-            details ? width : Math.min(320, slotWidth - gap), details ? 64 : heights.current.get(key) ?? pitch - gap)
+            details ? width : Math.min(320, slotWidth - gap), details ? GALLERY_DETAILS_ROW_HEIGHT : heights.current.get(key) ?? pitch - gap)
     }
     if (geometryRef) geometryRef.current = { bounds }
 
@@ -153,10 +154,10 @@ export function useVirtualGallery(
         const slot = [...grid.querySelectorAll<HTMLElement>(':scope > [data-gallery-key]')].find(node => node.dataset.galleryKey === key)
         slot?.querySelector<HTMLButtonElement>('[data-card-focus]:not(:disabled)')?.focus({ preventScroll: true })
     }
-    const style: CSSProperties = { position: 'relative', display: 'block', minWidth: details ? 1184 : undefined, height: Math.max(0, Math.ceil(keys.length / layout.columns) * layout.pitch - gap), overflowAnchor: 'none' }
+    const style: CSSProperties = { position: 'relative', display: 'block', minWidth: details ? GALLERY_DETAILS_MIN_WIDTH : undefined, height: Math.max(0, Math.ceil(keys.length / layout.columns) * layout.pitch - gap), overflowAnchor: 'none' }
     function slotStyle(index: number): CSSProperties {
         const slotWidth = (layout.width + gap) / layout.columns
-        return { position: 'absolute', left: index % layout.columns * slotWidth, top: Math.floor(index / layout.columns) * layout.pitch, width: details ? layout.width : Math.min(320, slotWidth - gap) }
+        return { position: 'absolute', left: index % layout.columns * slotWidth, top: Math.floor(index / layout.columns) * layout.pitch, width: details ? '100%' : Math.min(320, slotWidth - gap) }
     }
     return { indices, columns: layout.columns, style, slotStyle, focus }
 }

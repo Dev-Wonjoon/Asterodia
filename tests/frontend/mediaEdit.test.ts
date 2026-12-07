@@ -134,6 +134,50 @@ it('shows shortcut hints on playback controls and preserves them when playback l
     expect(play.textContent).toBe('재생'); expect(play.getAttribute('data-shortcut')).toBe('Space')
 })
 
+it('uses the upper range playhead for frame seeking in editing and export without a lower progress bar', async () => {
+    await setup()
+    const player = document.querySelector('.sbe-player')!
+    const range = player.querySelector('.sbe-trim-range')!
+    const marker = range.querySelector<HTMLElement>('.sbe-range-marker')!
+    expect(player.firstElementChild).toBe(range)
+    expect(player.querySelector('input[type="range"]')).toBeNull()
+    key(marker, 'ArrowRight'); await flush()
+    expect(document.querySelector('.sbe-player .sbe-actions span')!.textContent).toContain('2 / 10장')
+    expect(marker.style.left).toBe('10%')
+    openExport(); expect(document.querySelector('.sbe-export-preview .sbe-range-marker')).toBe(marker)
+    key(marker, 'End'); await flush()
+    expect(document.querySelector('.sbe-player .sbe-actions span')!.textContent).toContain('10 / 10장')
+    key(marker, 'Escape'); await flush(); expect(document.querySelector('.sbe-player-home .sbe-range-marker')).toBe(marker)
+    expect(marker.getAttribute('aria-valuenow')).toBe('9')
+})
+
+it('keeps crop application in the playback row and preserves editing through collapsed options', async () => {
+    const api = await setup()
+    const controls = document.querySelector('.sbe-player > .sbe-actions')!
+    const apply = button('모든 프레임에 크롭 적용')
+    const options = document.querySelector<HTMLDetailsElement>('.sbe-edit-tools')!
+    const toggle = options.querySelector('summary')!
+    expect(controls.lastElementChild).toBe(apply)
+    expect(apply.hidden).toBe(false)
+    expect(options.parentElement).toBe(controls)
+    expect(options.open).toBe(false)
+    expect(document.querySelector('.sbe-source-surface > aside')).toBeNull()
+    expect(toggle.textContent).toBe('편집 옵션')
+    toggle.click(); expect(options.open).toBe(true)
+    const width = [...options.querySelectorAll('label')].find(el => el.firstChild?.textContent === '너비')!.querySelector('input')!
+    width.value = '80'; width.dispatchEvent(new Event('change'))
+    expect(apply.classList.contains('is-pending')).toBe(true)
+    key(width, 'Escape')
+    expect(options.open).toBe(false); expect(document.activeElement).toBe(toggle)
+    toggle.click(); expect(options.open).toBe(true)
+    apply.click()
+    expect(options.open).toBe(false)
+    expect(apply.classList.contains('is-pending')).toBe(false)
+    saveOutput(); await flush()
+    expect(options.hidden).toBe(true); expect(apply.hidden).toBe(true)
+    expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ crop: { x: 0, y: 0, width: 80, height: 120 } }))
+})
+
 it('offers crop application beside saving and preserves apply, undo, and redo before export', async () => {
     const api = await setup()
     const width = [...document.querySelectorAll('label')].find(el => el.firstChild?.textContent === '너비')!.querySelector('input')!
@@ -181,7 +225,7 @@ it('preserves input, frame checkbox, slider, tab, and shortcut guide controls wh
     const targets = [
         document.querySelector('.sbe-frame input')!,
         document.querySelector('.sbe-fields input[type="number"]')!,
-        document.querySelector('.sbe-player input[type="range"]')!,
+        document.querySelector('.sbe-player .sbe-range-marker[role="slider"]')!,
         document.querySelector('.sbe-edit-tools summary')!,
         document.querySelector('[role="tab"]')!,
     ]
@@ -696,7 +740,42 @@ it('fits previews to a resized workspace without refetching frames or rebuilding
     expect(preview.width).toBe(300);expect(preview.height).toBe(225)
     expect(requests).toHaveBeenCalledTimes(fetched)
     expect(document.querySelector('.sbe-frame')).toBe(firstFrame)
-    expect(layout.observers[0].observe.mock.calls.map(call=>call[0])).toEqual([body,document.querySelector('.sbe-main-pane'),document.querySelector('.sbe-frames')])
+    expect(layout.observers[0].observe.mock.calls.map(call=>call[0])).toEqual([body,document.querySelector('.sbe-main-pane'),document.querySelector('.sbe-frames'),document.querySelector('.sbe-content'),stage.parentElement])
+})
+
+it('fills the remaining editor height for portrait media while reserving playback and summary space',async()=>{
+    const layout=editorLayoutHarness()
+    await setup({...draft(),width:2160,height:3840})
+    const pane=document.querySelector<HTMLElement>('.sbe-main-pane')!,content=document.querySelector<HTMLElement>('.sbe-content')!
+    const home=document.querySelector<HTMLElement>('.sbe-player-home')!,viewport=document.querySelector<HTMLElement>('.sbe-player-viewport')!
+    const stage=document.querySelector<HTMLCanvasElement>('.sbe-stage')!
+    let paneHeight=600,below=90
+    const height=()=>parseFloat(home.style.getPropertyValue('--sbe-player-height'))||440
+    vi.spyOn(pane,'clientHeight','get').mockImplementation(()=>paneHeight)
+    vi.spyOn(pane,'getBoundingClientRect').mockReturnValue({top:180} as DOMRect)
+    vi.spyOn(viewport,'getBoundingClientRect').mockImplementation(()=>({top:360-pane.scrollTop,bottom:360-pane.scrollTop+height(),width:1000} as DOMRect))
+    vi.spyOn(content,'getBoundingClientRect').mockImplementation(()=>({height:height()+below+180,bottom:360-pane.scrollTop+height()+below} as DOMRect))
+    vi.spyOn(viewport,'clientHeight','get').mockImplementation(height)
+    vi.spyOn(viewport,'clientWidth','get').mockReturnValue(1000)
+    window.dispatchEvent(new Event('resize'));await layout.flush()
+    expect(height()).toBe(330)
+    expect(parseFloat(stage.style.height)).toBe(330)
+    expect(parseFloat(stage.style.width)).toBeCloseTo(330*9/16)
+    paneHeight=1240
+    window.dispatchEvent(new Event('resize'));await layout.flush()
+    expect(height()).toBe(970)
+    expect(parseFloat(stage.style.height)).toBe(970)
+    expect(parseFloat(stage.style.width)).toBeCloseTo(970*9/16)
+    pane.scrollTop=80
+    layout.observers[0].callback();await layout.flush()
+    expect(height()).toBe(970)
+    below+=60
+    document.querySelector('.sbe-frame-range-details')!.dispatchEvent(new Event('toggle'))
+    await layout.flush()
+    expect(height()).toBe(910)
+    paneHeight=200
+    window.dispatchEvent(new Event('resize'));await layout.flush()
+    expect(height()).toBe(160)
 })
 
 it('preserves crop drafts, deletions, selected frames, focus and scrolling across window changes',async()=>{
@@ -1149,6 +1228,19 @@ async function setupQuickVideo(format: 'gif' | 'webp' | 'trim' = 'gif') {
     video.dispatchEvent(new Event('loadedmetadata'));await flush()
     return {api,video}
 }
+it.each(['gif', 'trim'] as const)('synchronizes the %s video playhead with playback and seeking without changing the selected range', async format => {
+    const { api, video } = await setupQuickVideo(format)
+    const marker = document.querySelector<HTMLElement>('.sbe-player .sbe-range-marker')!
+    video.currentTime = 30; video.dispatchEvent(new Event('timeupdate'))
+    expect(marker.style.left).toBe('25%'); expect(marker.getAttribute('aria-valuenow')).toBe('30000')
+    key(marker, 'ArrowRight'); expect(video.currentTime).toBeCloseTo(30.001, 3)
+    video.currentTime = 60; video.dispatchEvent(new Event('seeked'))
+    expect(marker.style.left).toBe('50%')
+    openExport(); expect(marker.style.left).toBe('50%')
+    key(marker, 'End'); expect(video.currentTime).toBeCloseTo(119.999, 3)
+    saveButton().click(); await flush()
+    expect(api.create).toHaveBeenLastCalledWith(expect.objectContaining({ trimStart: 0, trimEnd: 120 }))
+})
 it('starts a video interval edit without preparing, indexing, or requesting thumbnails',async()=>{
     const {api,video}=await setupQuickVideo()
     expect(saveButton().disabled).toBe(false)

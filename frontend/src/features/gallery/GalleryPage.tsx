@@ -581,7 +581,7 @@ export const GalleryPage = ({
                 ) : undefined
             }
         >
-            <div className="space-y-5 pb-6">
+            <div className="gallery-details-container min-w-0 space-y-5 pb-6">
                 {contentVisibility && <ContentFilterNotice visibility={contentVisibility} disabled={pageDisabled || draftDirty || viewer !== null} />}
                 {mediaEditLoading && <p role="status" className="text-sm text-[var(--text-muted)]">{translate("gallery.loadingVideo")}</p>}
                 {mediaEditError && <p role="alert" className="text-sm text-red-500">{translateMessage(mediaEditError)}</p>}

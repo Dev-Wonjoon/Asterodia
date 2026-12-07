@@ -6,6 +6,8 @@ import { GalleryCard } from '@renderer/features/gallery/GalleryCard'
 import type { MediaSummaryDto } from '@contracts/media-v2'
 import { cleanupReact, clickButton, mount } from './reactHarness'
 
+vi.mock('@renderer/shared/api', () => ({ getApi: () => ({}) }))
+
 afterEach(cleanupReact)
 
 function props() {

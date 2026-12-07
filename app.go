@@ -209,6 +209,7 @@ func applicationServices(
 		return nil, nil, nil, err
 	}
 	manager.UpdateGate = updateGate
+	downloader.EngineUse = manager.AcquireUse
 	desktopService := desktop.NewService(databaseImporter, func() (string, error) {
 		return application.Get().Dialog.OpenFile().CanChooseFiles(true).CanChooseDirectories(false).AddFilter("Asterodia 데이터베이스", "*.db;*.sqlite;*.sqlite3").SetTitle("병합할 데이터베이스 선택").PromptForSingleSelection()
 	}, func() {

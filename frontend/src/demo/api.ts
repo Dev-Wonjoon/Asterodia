@@ -1,6 +1,7 @@
 import type { AppApi } from '@contracts/api'
 import { getLanguage } from '@renderer/shared/i18n'
 import { createDemoModel } from './model'
+import { openBrowserLink } from '@renderer/shared/utils/externalLink'
 
 export const demo = createDemoModel()
 const unavailable = () => getLanguage() === 'ko'
@@ -15,6 +16,7 @@ function desktopOnly<T>(overrides: Partial<T> = {}): T {
     } }) as T
 }
 const api: AppApi = {
+    openExternalUrl: openBrowserLink,
     media: demo.media, downloads: demo.downloads,
     cookies: {
         list: async () => ({ groups: [], warning: '' }),
@@ -36,6 +38,7 @@ const api: AppApi = {
     clearWorkingDirectory: async () => true, chooseEditOutputDirectory: async () => null,
     getEngineStatus: async () => Object.fromEntries(['yt-dlp', 'gallery-dl', 'ffmpeg', 'ffprobe', 'magick'].map(name => [name, { installed: true, version: 'Demo', path: '' }])),
     installEngine: async () => false, onEngineInstallProgress: () => () => {}, getEngineLicenses: async () => [],
+    checkEngineUpdates: rejectNative, updateEngine: rejectNative, rollbackEngine: rejectNative,
     getCookieBrowser: async () => '', setCookieBrowser: async () => false,
     getCookieFilePath: async () => '', setCookieFilePath: async () => null, clearCookieFilePath: async () => true,
     onMediaThumbnailUpdated: listener => demo.subscribe(listener),

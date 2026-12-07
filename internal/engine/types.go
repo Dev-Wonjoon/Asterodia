@@ -29,9 +29,10 @@ type BinaryStatus struct {
 }
 
 type Status struct {
-	Installed bool    `json:"installed"`
-	Version   *string `json:"version"`
-	Error     string  `json:"error,omitempty"`
+	Installed   bool    `json:"installed"`
+	Version     *string `json:"version"`
+	Error       string  `json:"error,omitempty"`
+	CanRollback bool    `json:"canRollback,omitempty"`
 }
 
 type InstallProgress struct {

@@ -49,6 +49,7 @@ export interface GallerySnapshot {
 
 export const MEDIA_PAGE_SIZE = 50
 export const GALLERY_PAGE_SIZE = 24
+const MAX_GALLERY_REFRESH_COUNT = 10000
 
 export type GalleryBulkAction =
     | { kind: 'favorite'; value: boolean }
@@ -241,9 +242,14 @@ export function createGalleryStore(
         }
 
         do {
+            // Reconcile the loaded range in bounded snapshots rather than
+            // rebuilding it through hundreds of sequential 24-row requests.
+            const refreshWindow = expandAlbums && !append
+                ? Math.min(MAX_GALLERY_REFRESH_COUNT, Math.max(pageSize, refreshCount - offset)) : pageSize
             const result = await request(() =>
                 api.list({
                     limit: pageSize,
+                    ...(refreshWindow > pageSize ? { refreshCount: refreshWindow } : {}),
                     offset,
                     favoritesOnly,
                     filter: requestedFilter,
@@ -264,8 +270,11 @@ export function createGalleryStore(
             }
 
             const page = result.data
-            if (expandAlbums && append && page.offset !== undefined && page.offset !== offset) {
-                return loadList('refresh', internal)
+            if (expandAlbums && page.offset !== undefined && page.offset !== offset) {
+                // A concurrent removal can rebase the second refresh chunk as
+                // well as a normal appended page. Never join overlapping ranges.
+                if (append || offset > 0) return loadList('refresh', internal, refreshCountOverride)
+                return failList({ code: 'INVARIANT_VIOLATION', message: translate("gallery.couldNotLoadTheNextPagePleaseRefresh") })
             }
 
             if (page.hasNextPage && page.data.length === 0) {

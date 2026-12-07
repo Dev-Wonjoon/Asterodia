@@ -3,6 +3,7 @@ import type { EngineInstallProgress } from '@contracts/types'
 import { formatBytes } from '@renderer/shared/utils/formatBytes'
 
 const labels: Record<string, string> = {
+    get waiting() { return translate('settings.engineUpdates.waiting') },
     get dependencies() { return translate("settings.preparingRequiredRuntime") },
     get preparing() { return translate("settings.preparingInstallation") }, get downloading() { return translate("download.downloading") }, get extracting() { return translate("settings.extracting") },
     get verifying() { return translate("settings.checkingExecutables") }, get committing() { return translate("settings.applyingInstallationFiles") }, get completed() { return translate("settings.installationCompleted") }, get failed() { return translate("settings.installationFailed") },

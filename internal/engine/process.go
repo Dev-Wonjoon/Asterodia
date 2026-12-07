@@ -21,6 +21,35 @@ func (r *ProcessRunner) ReadVersion(
 	name string,
 	executable string,
 ) (string, error) {
+	release, err := acquireProcessUse(ctx, executable)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	definition, err := lookupBinary(name)
+	if err != nil {
+		return "", err
+	}
+	if err = verifyManagedExecutable(executable); err != nil {
+		return "", err
+	}
+	expected := definition.expectedVersion
+	if (name == "yt-dlp" || name == "gallery-dl") && filepath.Base(executable) == name+".exe" {
+		// Bundled engines retain their expected version until a receipt exists.
+		if _, err := os.Stat(filepath.Join(updateDirectory(filepath.Dir(executable), name), "state.json")); err == nil {
+			build, err := activeEngineBuild(filepath.Dir(executable), name)
+			if err != nil {
+				return "", err
+			}
+			expected = build.Version
+		}
+	}
+	return r.readVersion(ctx, name, executable, expected)
+}
+
+// Only call after verifying the candidate digest; independent updates probe a
+// new version before it is admitted to the managed installation records.
+func (r *ProcessRunner) readVersion(ctx context.Context, name, executable, expectedVersion string) (string, error) {
 
 	definition, err := lookupBinary(name)
 	if err != nil {
@@ -31,9 +60,6 @@ func (r *ProcessRunner) ReadVersion(
 		return "", fmt.Errorf("실행 파일은 절대 경로여야 합니다")
 	}
 
-	if err := verifyManagedExecutable(executable); err != nil {
-		return "", err
-	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
@@ -84,12 +110,12 @@ func (r *ProcessRunner) ReadVersion(
 		return "", fmt.Errorf("ImageMagick 7.1.2-34가 필요합니다")
 	}
 
-	if definition.expectedVersion != "" &&
-		version != definition.expectedVersion {
+	if expectedVersion != "" &&
+		version != expectedVersion {
 		return "", fmt.Errorf(
 			"%s 버전 불일치: 필요 %s, 현재 %s",
 			name,
-			definition.expectedVersion,
+			expectedVersion,
 			version,
 		)
 	}
@@ -126,6 +152,11 @@ func (r *ProcessRunner) Run(
 	ctx context.Context,
 	request ProcessRequest,
 ) (ProcessResult, error) {
+	release, err := acquireProcessUse(ctx, request.Executable)
+	if err != nil {
+		return ProcessResult{ExitCode: -1}, err
+	}
+	defer release()
 	if err := ctx.Err(); err != nil {
 		return ProcessResult{ExitCode: -1}, err
 	}

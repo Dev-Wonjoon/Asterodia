@@ -24,6 +24,7 @@ type ImageInspector interface {
 
 type Service struct {
 	UpdateGate     *api.UpdateGate
+	EngineUse      func(context.Context) (func(), error)
 	runSlot        chan struct{}
 	verifyMedia    func(context.Context, string, string) error
 	imageInspector ImageInspector
@@ -297,6 +298,13 @@ func (s *Service) Run(ctx context.Context, req RunRequest) api.Result {
 	defer leaveUpdate()
 	if req.JobID == "" || (req.Trigger != "manual_initial" && req.Trigger != "manual_retry" && req.Trigger != "manual_restart") {
 		return api.Failure("INVALID_ARGUMENT", "실행 요청이 올바르지 않습니다")
+	}
+	if s.EngineUse != nil {
+		release, useErr := s.EngineUse(ctx)
+		if useErr != nil {
+			return fail(useErr)
+		}
+		defer release()
 	}
 	s.mu.Lock()
 	if s.closed {

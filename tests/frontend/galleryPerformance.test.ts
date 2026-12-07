@@ -64,3 +64,57 @@ it('refreshes linked album covers without list reloads and ignores metadata over
     expect(await old).toBe(false); expect(store.getSnapshot().list.page.data.map(item => item.id)).toEqual(Array.from({ length: 25 }, (_, i) => i + 2))
     expect(store.getSnapshot().list.page.data[0].title).toBe('album 2')
 })
+
+it('expands and collapses among 2,400 loaded cards with one snapshot request and resumes pagination at the real offset', async () => {
+    const originals = Array.from({ length: 2400 }, (_, i) => row(i + 1))
+    const album = originals[1200]
+    const files = Array.from({ length: 53 }, (_, i) => ({ ...album, galleryFileOffset: i, galleryFile: { id: 10000 + i } }))
+    const expanded = [...originals.slice(0, 1200), ...files, ...originals.slice(1201)]
+    const api = { list: vi.fn(async (req: any) => {
+        const rows = req.expandedMediaIds.includes(album.id) ? expanded : originals
+        const count = req.refreshCount ?? req.limit
+        return ok({ data: rows.slice(req.offset, req.offset + count), total: rows.length, offset: req.offset, hasNextPage: req.offset + count < rows.length })
+    }) }
+    const store = createGalleryStore(api as any, { expandAlbums: true, albumCards: true, sort: 'tag', descending: false, details: true })
+    await store.refresh()
+    while (store.getSnapshot().list.page.hasNextPage) await store.loadMore()
+    expect(store.getSnapshot().list.page.data).toHaveLength(2400)
+    api.list.mockClear()
+    expect(await store.toggleAlbum(album.id)).toBe(true)
+    expect(api.list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ refreshCount: 2400, limit: 24, offset: 0, expandedMediaIds: [album.id], sort: 'tag', descending: false, details: true }))
+    expect(store.getSnapshot().list.page.data).toEqual(expanded.slice(0, 2400))
+    await store.loadMore()
+    expect(api.list.mock.lastCall![0]).toMatchObject({ offset: 2400, limit: 24 })
+    expect(api.list.mock.lastCall![0].refreshCount).toBeUndefined()
+    expect(store.getSnapshot().list.page.data).toEqual(expanded.slice(0, 2424))
+    api.list.mockClear()
+    expect(await store.toggleAlbum(album.id)).toBe(true)
+    expect(api.list).toHaveBeenCalledOnce()
+    expect(api.list.mock.lastCall![0]).toMatchObject({ refreshCount: 2372, offset: 0, expandedMediaIds: [] })
+    expect(store.getSnapshot().list.nextOffset).toBe(2372)
+    expect(store.getSnapshot().list.page.data).toEqual(originals.slice(0, 2372))
+})
+
+it('bounds refresh snapshots while ordinary scrolling still requests 24 cards', async () => {
+    const items = Array.from({ length: 10008 }, (_, i) => row(i + 1))
+    const api = { list: vi.fn(async (req: any) => {
+        const count = req.refreshCount ?? req.limit
+        return ok({ data: items.slice(req.offset, req.offset + count), offset: req.offset, total: items.length, hasNextPage: req.offset + count < items.length })
+    }) }
+    const store = createGalleryStore(api as any, { expandAlbums: true })
+    await store.refresh()
+    while (store.getSnapshot().list.page.hasNextPage) await store.loadMore()
+    expect(api.list.mock.calls.every(([req]) => req.limit === 24 && req.refreshCount === undefined)).toBe(true)
+    api.list.mockClear(); await store.refresh()
+    expect(api.list.mock.calls.map(([req]) => req.offset)).toEqual([0, 10000])
+    expect(api.list.mock.calls[0][0].refreshCount).toBe(10000)
+    expect(store.getSnapshot().list.page.data).toEqual(items)
+    // The library shrinks between snapshot chunks. The rebased result must
+    // restart reconciliation, not append duplicate or already removed cards.
+    api.list.mockResolvedValueOnce(ok({ data: items.slice(0, 10000), offset: 0, total: items.length, hasNextPage: true }))
+        .mockResolvedValueOnce(ok({ data: items.slice(0, 5000), offset: 0, total: 5000, hasNextPage: false }))
+        .mockResolvedValueOnce(ok({ data: items.slice(0, 5000), offset: 0, total: 5000, hasNextPage: false }))
+    await store.refresh()
+    expect(store.getSnapshot().list.page.data).toEqual(items.slice(0, 5000))
+    expect(store.getSnapshot().list.nextOffset).toBe(5000)
+})

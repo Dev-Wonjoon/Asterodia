@@ -23,6 +23,8 @@ type Manager struct {
 	binDir            string
 	runner            ProcessRunner
 	installMu         sync.Mutex
+	updateMu          sync.Mutex
+	updates           map[string]engineBuild
 	onInstallProgress func(InstallProgress)
 }
 
@@ -116,6 +118,11 @@ func (m *Manager) Inspect() (map[string]BinaryStatus, error) {
 func (m *Manager) Status(
 	ctx context.Context,
 ) (map[string]Status, error) {
+	release, err := m.AcquireUse(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -135,11 +142,15 @@ func (m *Manager) Status(
 	for name, binary := range binaries {
 		go func(name string, binary BinaryStatus) {
 			status := Status{}
+			if name == "yt-dlp" || name == "gallery-dl" {
+				previous, _ := rollbackEngineBuild(m.binDir, name)
+				status.CanRollback = previous != nil
+			}
 
 			if !binary.Present {
 				status.Error = "엔진 실행 파일이 없거나 올바른 파일이 아닙니다."
 			} else {
-				if err := verifyEngineDigest(binary.Path, enginePins[name].BinarySHA); err != nil {
+				if err := verifyInstalledEngine(m.binDir, name, binary.Path); err != nil {
 					status.Error = err.Error()
 					results <- probeResult{name: name, status: status}
 					return
@@ -210,6 +221,19 @@ func (m *Manager) Install(
 	if err != nil {
 		return false, err
 	}
+	// Repair the recorded independently installed build instead of silently
+	// downgrading it to the app's bootstrap binary.
+	var recorded *engineBuild
+	if name == "yt-dlp" || name == "gallery-dl" {
+		if _, e := os.Lstat(filepath.Join(updateDirectory(m.binDir, name), "state.json")); !os.IsNotExist(e) {
+			state, e := loadEngineState(m.binDir, name)
+			if e != nil {
+				return false, e
+			}
+			recorded = &state.Current
+			definition.expectedVersion, definition.downloadURL, definition.sha256 = recorded.Version, recorded.URL, recorded.SHA256
+		}
+	}
 
 	if !m.installMu.TryLock() {
 		return false, fmt.Errorf("다른 엔진을 설치하고 있습니다")
@@ -267,7 +291,7 @@ func (m *Manager) Install(
 		}
 
 		report("verifying", 0, nil, "")
-		if verifyEngineDigest(destination, enginePins[name].BinarySHA) == nil &&
+		if verifyInstalledEngine(m.binDir, name, destination) == nil &&
 			(name != "imagemagick" || verifyImageRuntime(filepath.Dir(destination)) == nil) {
 			if _, err := m.runner.ReadVersion(ctx, name, destination); err == nil {
 				return true, nil
@@ -341,12 +365,19 @@ func (m *Manager) Install(
 		return false, fmt.Errorf("%s 파일 검증: %w", name, err)
 	}
 
-	if err := verifyEngineDigest(stagedBinary, enginePins[name].BinarySHA); err != nil {
+	digest := enginePins[name].BinarySHA
+	if recorded != nil {
+		digest = recorded.SHA256
+	}
+	if err := verifyEngineDigest(stagedBinary, digest); err != nil {
 		return false, err
 	}
-	version, err := m.runner.ReadVersion(
-		ctx, name, stagedBinary,
-	)
+	var version string
+	if recorded != nil {
+		version, err = m.runner.readVersion(ctx, name, stagedBinary, definition.expectedVersion)
+	} else {
+		version, err = m.runner.ReadVersion(ctx, name, stagedBinary)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -380,8 +411,23 @@ func (m *Manager) Install(
 		}
 		return true, nil
 	}
-	if err := m.retainEngineNotices(staging, stagedBinary, definition, version); err != nil {
+	if recorded != nil {
+		notices, err := fetchEngineNotices(ctx, name, *recorded)
+		if err != nil {
+			return false, err
+		}
+		if err = cacheEngineBuild(m.binDir, name, *recorded, stagedBinary, notices); err != nil {
+			return false, err
+		}
+	} else if err := m.retainEngineNotices(staging, stagedBinary, definition, version); err != nil {
 		return false, fmt.Errorf("%s 라이선스 고지 보존: %w", name, err)
+	}
+	if name == "yt-dlp" || name == "gallery-dl" {
+		release, err := usageFor(m.binDir).acquire(ctx, true)
+		if err != nil {
+			return false, err
+		}
+		defer release()
 	}
 	if err := replaceEngineBinary(
 		stagedBinary, destination,

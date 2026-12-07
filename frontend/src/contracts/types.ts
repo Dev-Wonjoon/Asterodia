@@ -110,6 +110,13 @@ export interface EngineStatus {
     installed: boolean
     version: string | null
     error?: string
+    canRollback?: boolean
+}
+
+export interface EngineUpdateStatus {
+    latestVersion: string
+    available: boolean
+    error?: string
 }
 
 export interface LicenseInfo {

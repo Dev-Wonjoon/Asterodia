@@ -12,7 +12,7 @@ import { EngineInstallProgress as Progress } from '@renderer/features/settings/c
 import { ProgressBar } from '@renderer/shared/components/ui/ProgressBar'
 import { cleanupReact, clickButton, deferred, mount } from './reactHarness'
 
-const api = vi.hoisted(() => ({ getEngineStatus: vi.fn(), installEngine: vi.fn(), onEngineInstallProgress: vi.fn() }))
+const api = vi.hoisted(() => ({ getEngineStatus: vi.fn(), installEngine: vi.fn(), onEngineInstallProgress: vi.fn(), checkEngineUpdates: vi.fn(), updateEngine: vi.fn(), rollbackEngine: vi.fn() }))
 vi.mock('@renderer/shared/api', () => ({ getApi: () => api }))
 vi.mock('@renderer/features/download/useDownloadViewModel', () => ({ useDownloadViewModel: () => ({
     detail: { jobId: null }, closeDetail: vi.fn(), ready: true, loading: false, refresh: vi.fn(), retryAll: vi.fn(),
@@ -207,5 +207,93 @@ describe('engine progress UI', () => {
         await clickButton('설치'); expect(guard.current?.()).toBe(false)
         api.getEngineStatus.mockResolvedValue(status(true)); await act(async () => { pending.resolve(true) })
         expect(guard.current?.()).toBe(true)
+    })
+})
+
+describe('independent engine updates', () => {
+    const releases = () => ({
+        'yt-dlp': { latestVersion: '2026.12.06', available: true },
+        'gallery-dl': { latestVersion: '1.32.22', available: true },
+    })
+    it('checks releases explicitly and blocks duplicate actions while checking', async () => {
+        const pending = deferred<ReturnType<typeof releases>>()
+        api.checkEngineUpdates.mockReturnValue(pending.promise)
+        await render(); expect(api.checkEngineUpdates).not.toHaveBeenCalled()
+        let work!: Promise<void>
+        await act(async () => { work = model.checkUpdates(); void model.checkUpdates(); void model.install('ffmpeg') })
+        expect(api.checkEngineUpdates).toHaveBeenCalledOnce(); expect(api.installEngine).not.toHaveBeenCalled(); expect(model.checking).toBe(true)
+        await act(async () => { pending.resolve(releases()); await work })
+        expect(model.updates).toEqual(releases()); expect(model.checking).toBe(false)
+    })
+    it('updates only installed engines with available releases, continues after failure and retries the update operation', async () => {
+        api.getEngineStatus.mockResolvedValue({
+            'yt-dlp': { installed: true, version: '2026.10.26' },
+            'gallery-dl': { installed: true, version: '1.32.20' },
+            missing: { installed: false, version: null },
+        })
+        api.checkEngineUpdates.mockResolvedValue({ ...releases(), missing: { latestVersion: '2.0.0', available: true } })
+        api.updateEngine.mockImplementation(async name => { if (name === 'yt-dlp') throw new Error('offline'); return true })
+        await render(); await act(async () => { await model.checkUpdates() }); await act(async () => { await model.updateAll() })
+        expect(api.updateEngine.mock.calls.map(call => call[0])).toEqual(['yt-dlp', 'gallery-dl'])
+        expect(api.installEngine).not.toHaveBeenCalled(); expect(model.batch?.failed).toEqual(['yt-dlp'])
+        expect(model.updates['gallery-dl'].available).toBe(false)
+        api.updateEngine.mockClear().mockResolvedValue(true)
+        await act(async () => { await model.retryFailed() })
+        expect(api.updateEngine.mock.calls.map(call => call[0])).toEqual(['yt-dlp'])
+        expect(model.batch?.failed).toEqual([])
+    })
+    it('shows release versions and wires individual update and offline rollback buttons', async () => {
+        api.getEngineStatus.mockResolvedValue({ 'yt-dlp': { installed: true, version: '2026.10.26', canRollback: true } })
+        api.checkEngineUpdates.mockResolvedValue(releases()); api.updateEngine.mockResolvedValue(true); api.rollbackEngine.mockResolvedValue(true)
+        await render(h(EngineSettings)); await clickButton('업데이트 확인')
+        expect(document.body.textContent).toContain('2026.12.06')
+        await clickButton('업데이트'); expect(api.updateEngine).toHaveBeenCalledWith('yt-dlp', expect.any(String))
+        await clickButton('이전 버전 복원'); expect(api.rollbackEngine).toHaveBeenCalledWith('yt-dlp', expect.any(String))
+        expect(api.installEngine).not.toHaveBeenCalled()
+    })
+    it('runs update all from settings while leaving unavailable engines alone', async () => {
+        api.getEngineStatus.mockResolvedValue({
+            'yt-dlp': { installed: true, version: '2026.10.26' },
+            ffprobe: { installed: true, version: '1.0' }, imagemagick: { installed: true, version: '1.0' },
+        })
+        api.checkEngineUpdates.mockResolvedValue(releases()); api.updateEngine.mockResolvedValue(true)
+        await render(h(EngineSettings)); await clickButton('업데이트 확인'); await clickButton('모두 업데이트')
+        expect(api.updateEngine).toHaveBeenCalledOnce(); expect(api.updateEngine).toHaveBeenCalledWith('yt-dlp', expect.any(String))
+        expect(document.body.textContent).toContain('업데이트할 항목 없음')
+    })
+    it('shows upstream check errors and unchanged release results independently', async () => {
+        api.checkEngineUpdates.mockResolvedValue({ 'yt-dlp': { latestVersion: '', available: false, error: 'upstream unavailable' }, ffmpeg: { latestVersion: '1.0', available: false } })
+        await render(h(EngineSettings)); await clickButton('업데이트 확인')
+        expect(document.body.textContent).toContain('upstream unavailable'); expect(document.body.textContent).toContain('업데이트할 항목 없음')
+        const all = [...document.querySelectorAll('button')].find(button => button.textContent === '모두 업데이트')!
+        expect(all.disabled).toBe(true)
+    })
+    it.each([new Error('offline'), 'unknown'])('clears stale releases when checking fails: %s', async error => {
+        api.checkEngineUpdates.mockResolvedValue(releases())
+        await render(); await act(async () => { await model.checkUpdates() })
+        api.checkEngineUpdates.mockRejectedValue(error); await act(async () => { await model.checkUpdates() })
+        expect(model.updates).toEqual({}); expect(model.updateError).not.toBeNull()
+    })
+    it('displays a failed check and can retry from settings', async () => {
+        api.checkEngineUpdates.mockRejectedValue(new Error('offline'))
+        await render(h(EngineSettings)); await clickButton('업데이트 확인')
+        expect(document.body.textContent).toContain('offline')
+        api.checkEngineUpdates.mockResolvedValue(releases()); await clickButton('업데이트 확인')
+        expect(document.body.textContent).toContain('2026.12.06')
+    })
+    it('ignores a completed or failed check after closing settings', async () => {
+        const pending = deferred<ReturnType<typeof releases>>(); api.checkEngineUpdates.mockReturnValue(pending.promise)
+        const unmount = await render(); let work!: Promise<void>
+        await act(async () => { work = model.checkUpdates() }); await unmount()
+        await act(async () => { pending.resolve(releases()); await work }); expect(toast).not.toHaveBeenCalled()
+    })
+    it('shows the waiting phase while active downloads finish and preserves the attempt id', async () => {
+        const pending = deferred<boolean>(); api.updateEngine.mockReturnValue(pending.promise)
+        await render(); let work!: Promise<void>
+        await act(async () => { work = model.update('yt-dlp') })
+        const id = api.updateEngine.mock.calls[0][1]
+        await emit(id, { engine: 'yt-dlp', phase: 'waiting', downloaded: 0, total: null })
+        expect(model.progress['yt-dlp'].phase).toBe('waiting')
+        await act(async () => { pending.resolve(true); await work }); expect(model.busy).toBe(false)
     })
 })

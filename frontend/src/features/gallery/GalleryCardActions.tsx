@@ -110,7 +110,7 @@ export function GalleryCardActions({
             ref={root}
             data-detail-trigger
             data-action-boundary
-            className={compact ? 'gallery-card-utilities relative flex items-center justify-center text-sm [&>label]:hidden [&>button:not([data-card-menu])]:hidden' : 'gallery-card-utilities relative flex flex-nowrap items-center gap-0.5 border-t border-[var(--border-line)] px-2 py-1.5 text-sm'}
+            className={compact ? 'gallery-card-utilities gallery-detail-actions relative flex min-w-0 flex-nowrap items-center justify-end gap-1 px-2 text-sm' : 'gallery-card-utilities relative flex flex-nowrap items-center gap-0.5 border-t border-[var(--border-line)] px-2 py-1.5 text-sm'}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => {
                 if (!open) return

@@ -22,7 +22,9 @@ func summaries(ctx context.Context, q queryer, ids []int64) ([]Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	covers, err := objects(ctx, q, `WITH requested AS (SELECT value AS id FROM json_each(?))
+	// Expanded file rows can repeat one album thousands of times. Resolve its
+	// cover once, matching the unique albums returned by the metadata query.
+	covers, err := objects(ctx, q, `WITH requested AS (SELECT DISTINCT value AS id FROM json_each(?))
         SELECT m.id AS albumId,f.id AS fileId,coalesce(f.thumbnail_path,f.preview_path,CASE WHEN f.kind='image' THEN f.filepath END) AS path,
           f.kind,f.filepath,f.detected_format AS detectedFormat
         FROM requested r JOIN media m ON m.id=r.id JOIN media_file f ON f.id=(

@@ -13,6 +13,7 @@ import { MediaEditLauncher } from '../mediaedit/MediaEditLauncher'
 import { ActionButton } from '@renderer/shared/components/ui/ActionButton'
 import { Play, ListPlus, FolderInput } from 'lucide-react'
 import { prepareRemoval, removalConfirmation, removalCounts, removalLabel } from './galleryRemoval'
+import { galleryDate } from './GalleryDetailCells'
 
 export interface MediaDetailFocusRequest {
     mediaId: number
@@ -233,6 +234,11 @@ export function MediaDetailPane({
                             </div>
                         </div>
                     </div>
+
+                    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
+                        <dt>{translate('gallery.order.registered')}</dt><dd className="break-words">{galleryDate(data.createdAt)}</dd>
+                        <dt>{translate('gallery.order.fileCreated')}</dt><dd className="break-words">{galleryDate(data.fileCreatedAt)}</dd>
+                    </dl>
 
                     <form
                         onSubmit={(event) => {

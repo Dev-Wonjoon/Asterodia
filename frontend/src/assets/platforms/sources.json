@@ -1,0 +1,48 @@
+{
+  "purpose": "Official site favicons used only to identify their platforms; respective brands retain ownership.",
+  "retrievedOn": "2026-12-07",
+  "entries": [
+    {
+      "name": "youtube",
+      "home": "https://www.youtube.com/",
+      "url": "https://www.youtube.com/s/desktop/f6267db2/img/favicon_32x32.png",
+      "file": "youtube.png",
+      "sha256": "502b2fa1f09e4b9e4cab7b1e3d1bf8c921b2508c64e131481c221499158f9097"
+    },
+    {
+      "name": "instagram",
+      "home": "https://www.instagram.com/",
+      "url": "https://static.cdninstagram.com/rsrc.php/y4/r/QaBlI0OZiks.ico",
+      "file": "instagram.ico",
+      "sha256": "d31ce478c9729130303a3537a43906bc8164debf5546f7ad4d1beed9d9b2c630"
+    },
+    {
+      "name": "pinterest",
+      "home": "https://www.pinterest.com/",
+      "url": "https://s.pinimg.com/webapp/favicon_48x48-7470a30d.png",
+      "file": "pinterest.png",
+      "sha256": "33b3f3b722870ca7a444c3bf47a3476dc29bb79e2ad92c102fb7aec6abb9bf19"
+    },
+    {
+      "name": "weverse",
+      "home": "https://weverse.io/",
+      "url": "https://cdn-v2pstatic.weverse.io/weverse3/3_20_2/logo192.png",
+      "file": "weverse.png",
+      "sha256": "9d4786b3127b202a29a03afbb0b4361a04b45c443d12b18c9348e48455d6a58b"
+    },
+    {
+      "name": "x",
+      "home": "https://x.com/",
+      "url": "https://abs.twimg.com/favicons/twitter.3.ico",
+      "file": "x.ico",
+      "sha256": "cc4939af5d16855f2bea8322dbf33461ebc6bfd092fa3e2291d87d3d83ebd8ed"
+    },
+    {
+      "name": "twitch",
+      "home": "https://www.twitch.tv/",
+      "url": "https://assets.twitch.tv/assets/favicon-32-5c61aa63605bca4f740d.png",
+      "file": "twitch.png",
+      "sha256": "4d87b8e63982e6f22b71048d310922e0c23858d3df0f7f3f0b362e7db7b25abb"
+    }
+  ]
+}

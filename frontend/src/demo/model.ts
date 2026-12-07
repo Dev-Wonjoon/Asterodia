@@ -96,7 +96,7 @@ export function createDemoModel() {
                 const compared=typeof left==='number' && typeof right==='number' ? left-right : String(left).localeCompare(String(right),undefined,{sensitivity:'base'})
                 return compared*(request.descending ? -1 : 1) || b.id-a.id || (b.galleryFile?.id ?? 0)-(a.galleryFile?.id ?? 0)
             })
-            return ok(page(result, request.offset, request.limit))
+            return ok(page(result, request.offset, request.refreshCount ?? request.limit))
         },
         async get(request) {
             const item = find(request.mediaId)

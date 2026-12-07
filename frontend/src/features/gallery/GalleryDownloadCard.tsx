@@ -3,6 +3,7 @@ import type { DownloadJobDto } from '@contracts/download-api'
 import { DownloadThumbnail } from '../download/components/DownloadThumbnail'
 import { canCancelDownload, downloadPlatform, downloadStatus } from '../download/downloadPresentation'
 import { DownloadProgress } from '../download/components/DownloadProgress'
+import { GALLERY_DETAILS_MIN_WIDTH, GALLERY_DETAILS_ROW_HEIGHT } from './galleryLayout'
 
 export function GalleryDownloadCard({ job, selected, disabled, cancelling, onOpen, onCancel, details = false }: {
     details?: boolean
@@ -15,10 +16,10 @@ export function GalleryDownloadCard({ job, selected, disabled, cancelling, onOpe
 }) {
     useLanguage()
     const title = job.title || downloadPlatform(job.url)
-    if (details) return <article data-detail-trigger className="flex h-16 min-w-[1184px] items-center gap-4 border-b border-[var(--border-line)] bg-[var(--bg-sidebar)] px-3">
+    if (details) return <article data-gallery-details data-detail-trigger style={{ minWidth: GALLERY_DETAILS_MIN_WIDTH, height: GALLERY_DETAILS_ROW_HEIGHT }} className="flex items-center gap-4 border-b border-[var(--border-line)] bg-[var(--bg-sidebar)] px-3">
         <button type="button" className="min-w-0 flex-1 truncate text-left text-sm" disabled={disabled} onClick={onOpen}>{title}</button>
-        <span role="status" className="text-xs text-[var(--text-muted)]">{cancelling ? translate('gallery.cancelling') : downloadStatus(job)}</span>
-        {canCancelDownload(job) && <button type="button" className="text-sm" disabled={disabled || cancelling} onClick={onCancel}>{translate('gallery.cancelDownload')}</button>}
+        <span role="status" className="min-w-0 max-w-[40%] truncate text-xs text-[var(--text-muted)]">{cancelling ? translate('gallery.cancelling') : downloadStatus(job)}</span>
+        {canCancelDownload(job) && <button type="button" className="shrink-0 text-sm" disabled={disabled || cancelling} onClick={onCancel}>{translate('gallery.cancelDownload')}</button>}
     </article>
     return <article data-detail-trigger className={'overflow-hidden rounded-xl border bg-[var(--bg-sidebar)] ' + (selected ? 'border-[var(--color-primary)]' : 'border-[var(--border-line)]')} aria-label={title + translate("gallery.downloadJob")}>
         <DownloadThumbnail url={job.url} localPath={job.thumbnailPath} title={title} fullWidth />

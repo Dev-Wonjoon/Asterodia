@@ -15,6 +15,7 @@ vi.mock('@renderer/shared/hooks/useConfirm', async importOriginal => {
  return { ...actual, useConfirm: () => mocks.realConfirm ? actual.useConfirm() : { confirm: mocks.confirm, isOpen: false } }
 })
 vi.mock('@renderer/shared/api',()=>({getApi:()=>api}))
+vi.mock('@renderer/shared/hooks/useToast',()=>({useToast:()=>({showToast:vi.fn()})}))
 const store = {refreshMetadata:mocks.metadata,refresh:mocks.refresh,getSnapshot:mocks.getSnapshot,unregisterMedia:mocks.unregister,bulk:mocks.bulk,closeDetail:vi.fn(),toggleAlbum:vi.fn(),loadMore:vi.fn(),openDetail:vi.fn(),edit:vi.fn()}
 const downloads = { activeJobs: [] as any[], cancellingIds: [], openDetail: vi.fn(), closeDetail: vi.fn(), cancelDownload: vi.fn() }
 vi.mock('@renderer/features/gallery/useGalleryViewModel',()=>({useGalleryViewModel:vi.fn(()=>({store,snapshot:mocks.state,openInFolder:vi.fn(),downloads}))}))
@@ -658,7 +659,7 @@ it('offers a detailed list with metadata and keeps row selection and its context
  await mount(h(GalleryPage));await clickButton('전체 보기');await clickButton('자세히 보기')
  expect(vi.mocked(useGalleryViewModel).mock.lastCall?.[4]).toEqual({sort:'registered',descending:true,details:true})
  const row=document.querySelector('article')!
- expect(row.textContent).toContain('2.0 KiB');expect(row.textContent).toContain('Archive');expect(row.textContent).toContain('Travel')
+ expect(row.textContent).toContain('2.0 KiB');expect(row.querySelector('[data-gallery-column=platform]')?.getAttribute('aria-label')).toBe('Archive');expect(row.querySelector('[data-gallery-column=tag]')?.getAttribute('title')).toBe('Travel')
  expect(row.querySelector('time')?.textContent).not.toBe('—')
  await act(async()=>row.querySelector<HTMLInputElement>('input[type=checkbox]')!.click())
  expect(document.querySelector('[data-gallery-header-mode=selection]')).not.toBeNull()

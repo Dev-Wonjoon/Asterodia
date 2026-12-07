@@ -67,6 +67,8 @@ export interface SearchSuggestionPage {
 }
 
 export interface MediaListRequest {
+    /** Bounded refresh of an already loaded gallery range, not a new page size. */
+    refreshCount?: number
     sort?: GallerySort
     descending?: boolean
     details?: boolean

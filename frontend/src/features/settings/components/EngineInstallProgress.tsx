@@ -7,14 +7,14 @@ import { Button } from '@renderer/shared/components/ui/Button'
 
 export function EngineInstallActions({ installer }: { installer: ReturnType<typeof useEngineSettingsViewModel> }) {
     useLanguage()
-    const { batch, busy, installing, allInstalled, loading, statusError, installAll, retryFailed } = installer
+    const { batch, busy, checking, installing, allInstalled, loading, statusError, installAll, retryFailed } = installer
     const failed = !!batch?.failed.length
     const view = batch ? batchProgressView(batch) : null
     return <div className="space-y-3 px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm text-[var(--text-muted)]">{translate("settings.downloadAndInstallAllRequiredExternalToolsWithOne")}</p>
             <Button size="md" onClick={() => void (failed ? retryFailed() : installAll())}
-                disabled={busy || loading || statusError !== null || allInstalled && !failed}>
+                disabled={busy || checking || loading || statusError !== null || allInstalled && !failed}>
                 {busy ? translate("settings.installing") : failed ? translate("settings.retryFailedTools") : allInstalled ? translate("settings.installationCompleted") : translate("settings.install")}
             </Button>
         </div>

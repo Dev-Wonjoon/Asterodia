@@ -27,7 +27,8 @@ function fixture() {
         const rows = [{ id: 3 }, ...(req.expandedMediaIds.includes(1)
             ? Array.from({ length: 53 }, (_, i) => ({ id: 1, galleryFileOffset: i, galleryFile: { id: 100 + i } }))
             : [{ id: 1 }]), { id: 2 }]
-        return ok({ data: rows.slice(req.offset, req.offset + req.limit), total: rows.length, hasNextPage: req.offset + req.limit < rows.length, offset: req.offset })
+        const count = req.refreshCount ?? req.limit
+        return ok({ data: rows.slice(req.offset, req.offset + count), total: rows.length, hasNextPage: req.offset + count < rows.length, offset: req.offset })
     })
     const get = vi.fn(async (req: any) => ok({ id: req.mediaId, files: { data: [], total: 102 } }))
     const store = createGalleryStore({ list, get } as unknown as MediaApi, { expandAlbums: true })
@@ -94,7 +95,8 @@ it('preserves the loaded range on refresh, rolls back failed expansion, and reje
     const { store, list } = fixture()
     await store.refresh(); await store.toggleAlbum(1); await store.loadMore()
     list.mockClear(); await store.refresh()
-    expect(list.mock.calls.map(([req]) => req.offset)).toEqual([0, 24])
+    expect(list.mock.calls.map(([req]) => req.offset)).toEqual([0])
+    expect(list.mock.lastCall![0].refreshCount).toBe(48)
     expect(store.getSnapshot().list.page.data).toHaveLength(48)
     list.mockResolvedValueOnce({ ok: false, error: { code: 'INTERNAL_ERROR', message: '오류' } } as any)
     expect(await store.toggleAlbum(1)).toBe(false)

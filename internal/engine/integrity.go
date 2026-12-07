@@ -13,7 +13,8 @@ import (
 
 type enginePin struct{ URL, ArchiveSHA, BinarySHA string }
 
-// Digests are fixed in the app, not downloaded beside the binary at runtime.
+// Bootstrap digests are fixed in the app. Independent engine updates retain
+// official checksums in their installation receipts instead of changing pins.
 // Sources: official release SHA2-256SUMS/SHA256SUMS and the verified BtbN ZIP.
 var enginePins = map[string]enginePin{
 	"yt-dlp":      {"https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe", "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d", "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d"},
@@ -96,7 +97,13 @@ func verifyManagedExecutable(path string) error {
 			candidate = staged
 		}
 		if filepath.Clean(candidate) == filepath.Clean(definition.filename) {
-			if err := verifyEngineDigest(path, enginePins[definition.name].BinarySHA); err != nil {
+			var err error
+			if filepath.Clean(rel) == filepath.Clean(definition.filename) {
+				err = verifyInstalledEngine(root, definition.name, path)
+			} else {
+				err = verifyEngineDigest(path, enginePins[definition.name].BinarySHA)
+			}
+			if err != nil {
 				return err
 			}
 			if definition.name == "imagemagick" {
@@ -106,4 +113,15 @@ func verifyManagedExecutable(path string) error {
 		}
 	}
 	return fmt.Errorf("관리 대상 엔진 실행 파일이 아닙니다")
+}
+
+func verifyInstalledEngine(root, name, path string) error {
+	if name == "yt-dlp" || name == "gallery-dl" {
+		build, err := activeEngineBuild(root, name)
+		if err != nil {
+			return err
+		}
+		return verifyEngineDigest(path, build.SHA256)
+	}
+	return verifyEngineDigest(path, enginePins[name].BinarySHA)
 }

@@ -147,21 +147,29 @@
 /* A single player is shared by editing and the export dialog. */
 .sbe-content{gap:12px;padding-top:12px}
 .sbe-tab-panel:first-child{gap:12px}
-.sbe-player{display:flex;flex-direction:column;gap:8px;min-width:0;min-height:0}
+.sbe-player{position:relative;display:flex;flex-direction:column;gap:8px;min-width:0;min-height:0}
 .sbe-player-modes{display:flex;flex-wrap:wrap;gap:6px}
 .sb-editor .sbe-player-modes button{min-height:34px;padding:5px 10px;font-size:12px}
 .sbe-player-modes [aria-pressed=true]{border-color:#73ddc7;background:#173832;color:#c2f5e7}
-.sbe-player-viewport{display:flex;align-items:center;justify-content:center;min-width:0;min-height:0;height:clamp(160px,32dvh,440px);overflow:hidden;border:1px solid #394c58;border-radius:10px;background:#071118}
+.sbe-player-viewport{display:flex;align-items:center;justify-content:center;min-width:0;min-height:0;height:max(160px,calc(100dvh - 360px));overflow:hidden;border:1px solid #394c58;border-radius:10px;background:#071118}
+.sbe-player-home .sbe-player-viewport{height:var(--sbe-player-height,max(160px,calc(100dvh - 360px)))}
 .sbe-player-viewport canvas,.sbe-player-viewport .sbe-source{display:block;max-width:100%;max-height:100%;object-fit:contain;border-radius:0;margin:auto}
 .sbe-player .sbe-actions{margin:0;gap:6px}
 .sbe-player .sbe-actions button{min-height:34px;padding:4px 10px}
+.sbe-player .sbe-apply-crop{flex:none;margin-left:auto}
 .sb-editor .sbe-key-hint::after{content:attr(data-shortcut);display:inline-block;margin-left:7px;padding:0 4px;border:1px solid #526a79;border-bottom-width:2px;border-radius:4px;color:#b5cbd6;font:10px/1.5 ui-monospace,monospace;vertical-align:1px}
 .sb-editor .sbe-key-hint[data-shortcut=""]::after{display:none}
 .sbe-save-crop-notice{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;padding:6px 10px;border:1px solid #b58a54;border-radius:8px;color:#ffdaaa;background:#30281f;font-size:12px}
 .sb-editor .sbe-save-crop-notice button{min-height:30px;padding:3px 8px;font-size:12px}
 .sb-editor .sbe-primary.is-pending{box-shadow:0 0 0 2px #e4b26f}
 .sbe-edit-summary{color:#c7dae2;font-variant-numeric:tabular-nums}
-.sbe-player input[type=range]{min-height:24px;margin:0}
+.sbe-range-track.is-seekable{cursor:ew-resize}
+.sbe-range-marker.is-playhead{z-index:3;top:-3px;bottom:-3px;width:3px;transform:translateX(-50%);border-radius:2px;box-shadow:0 0 0 1px #071118}
+.sbe-range-marker.is-playhead:focus-visible{outline-offset:4px}
+.sbe-player>.sbe-trim-range{flex:none;padding:8px 22px;margin:0}
+.sbe-player>.sbe-trim-range .sbe-range-heading{margin:0 -16px 8px}
+.sbe-player>.sbe-trim-range .sbe-range-track{height:30px}
+.sbe-player>.sbe-trim-range .sbe-range-handle,.sbe-player>.sbe-trim-range .sbe-range-handle span{height:42px;min-height:42px}
 .sbe-player .sbe-crop-placeholder{border:0;min-height:0}
 .sbe-overview>summary{cursor:pointer;color:#b5cbd6}
 .sbe-source-surface>.sbe-trim-range{padding-top:8px;padding-bottom:8px;margin-bottom:8px}
@@ -169,15 +177,14 @@
 .sbe-crop-surface .sbe-fields input[type=number]{width:80px}
 .sbe-crop-surface>p,.sbe-workspace>p{margin:4px 0;font-size:12px;color:#b5cbd6}
 .sbe-edit-main>.sbe-actions{margin:4px 0}
-.sbe-source-surface.has-tools{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:12px;align-items:start}
-.sbe-source-surface.has-tools>h3{grid-column:1/-1;margin:0}
-.sbe-source-surface.has-tools>.sbe-player-home{grid-column:1;grid-row:2}
-.sbe-source-surface.has-tools>.sbe-trim-range{grid-column:1;grid-row:3;margin:0}
-.sbe-source-surface.has-tools>.sbe-overview{grid-column:1;grid-row:4}
-.sbe-edit-tools{grid-column:2;grid-row:2/span 3;min-width:0;padding:12px;border:1px solid #394c58;border-radius:10px;background:#14232f}
-.sbe-edit-tools .sbe-crop-surface>.sbe-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0}
+.sbe-edit-tools{flex:none;min-width:0}
+.sbe-edit-tools>summary{cursor:pointer;min-height:34px;padding:5px 10px;border:1px solid #526a79;border-radius:8px;background:#1d303d;color:#edf5f7;font-size:12px}
+.sbe-edit-tools[open]>summary{border-color:#73ddc7;background:#173832}
+.sbe-edit-tools-body{position:absolute;right:0;bottom:42px;z-index:6;width:min(620px,100%);max-height:min(50dvh,420px);overflow-y:auto;overscroll-behavior:contain;padding:12px;border:1px solid #526a79;border-radius:10px;background:#14232f;box-shadow:0 8px 24px #0006}
+.sbe-edit-tools .sbe-crop-surface>.sbe-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0}
 .sbe-edit-tools .sbe-fields>label{min-width:0}
 .sbe-edit-tools .sbe-fields input[type=number]{width:100%;min-width:0;min-height:34px;padding:5px 8px}
+.sbe-edit-tools .sbe-fields>button{grid-column:span 2}
 .sbe-edit-tools .sbe-fields>button:nth-of-type(n+3),.sbe-edit-tools .sbe-fields>p{grid-column:1/-1;margin:0}
 .sbe-edit-tools button{min-height:34px;padding:5px 8px;font-size:12px}
 .sbe-edit-tools .sbe-crop-surface>p{display:none}
@@ -245,17 +252,15 @@
 .sbe-player-viewport .sbe-sample-result img{max-height:100%;max-width:100%;object-fit:contain}
 @media(max-width:1000px){.sbe-export-footer{grid-template-columns:minmax(0,1fr)}.sbe-resource-strip,.sbe-export-actions{grid-column:1;grid-row:auto}}
 @media(max-width:480px){.sbe-resource-strip{grid-template-columns:minmax(0,1fr);gap:6px}}
-@media(min-width:701px) and (max-height:800px){.sbe-player-home .sbe-player-viewport{height:26dvh}}
 @media(max-width:700px){
-    .sbe-source-surface.has-tools{grid-template-columns:minmax(0,1fr)}
-    .sbe-edit-tools{grid-column:1;grid-row:5;padding:10px}
+    .sbe-edit-tools .sbe-crop-surface>.sbe-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .sbe-edit-tools .sbe-fields>button{grid-column:1/-1}
     .sbe-export-dialog{inset:8px;width:calc(100% - 16px);height:calc(100dvh - 16px)}
     .sbe-export-body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(240px,48%) minmax(0,1fr)}
     .sbe-export-preview{padding:10px;gap:6px}
     .sbe-export-preview .sbe-player .sbe-actions button:not(:first-child){display:none}
     .sbe-export-options{border-left:0;border-top:1px solid #394c58;padding:10px 14px}
     .sbe-export-heading,.sbe-export-footer{padding:10px 12px}
-    .sbe-player-viewport{height:28dvh}
     .sbe-heading-actions{gap:4px}
     .sbe-heading-actions button{min-height:34px;font-size:12px}
 }
