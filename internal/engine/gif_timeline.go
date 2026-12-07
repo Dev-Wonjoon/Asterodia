@@ -151,8 +151,10 @@ func (e VideoEditor) GIFFramePage(ctx context.Context, source, dir string, count
 	if count < 1 || offset < 0 || offset >= count || limit < 1 {
 		return fmt.Errorf("GIF 프레임 범위를 확인하세요")
 	}
-	filter := fmt.Sprintf("trim=start_frame=%d:end_frame=%d,setpts=N/(100*TB),scale=480:480:force_original_aspect_ratio=decrease,setsar=1", offset, min(count, offset+limit))
-	return e.streamRun(ctx, dir, []string{"-ignore_loop", "1", "-min_delay", "0", "-default_delay", "1", "-protocol_whitelist", "file,pipe", "-i", source, "-an", "-vf", filter, "-fps_mode", "passthrough", "-frames:v", strconv.Itoa(min(limit, count-offset)), "-start_number", strconv.Itoa(offset), "-q:v", "3", filepath.Join(dir, "%012d.jpg")}, nil, nil, 0, nil)
+	// JPEG pages need unique encoder timestamps, not GIF playback timing. Keep
+	// real delays in GIFTimeline and avoid rounding them to a guessed frame rate.
+	filter := fmt.Sprintf("trim=start_frame=%d:end_frame=%d,setpts=N/TB,scale=480:480:force_original_aspect_ratio=decrease,setsar=1", offset, min(count, offset+limit))
+	return e.streamRun(ctx, dir, []string{"-ignore_loop", "1", "-min_delay", "0", "-default_delay", "1", "-protocol_whitelist", "file,pipe", "-i", source, "-an", "-vf", filter, "-fps_mode", "passthrough", "-enc_time_base", "1:1", "-frames:v", strconv.Itoa(min(limit, count-offset)), "-start_number", strconv.Itoa(offset), "-q:v", "3", filepath.Join(dir, "%012d.jpg")}, nil, nil, 0, nil)
 }
 
 func (e VideoEditor) verifyGIF(ctx context.Context, path string) (LocalMetadata, int, error) {

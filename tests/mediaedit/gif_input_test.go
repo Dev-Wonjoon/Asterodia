@@ -17,6 +17,41 @@ import (
 )
 
 func gifFixture(t *testing.T) *fixture { return gifFixtureFrames(t, 1) }
+
+func TestGIFSlowFramesPrepareWithoutDuplicateTimestamps(t *testing.T) {
+	f := gifFixture(t)
+	animation, err := gif.DecodeAll(bytes.NewReader(readFile(t, f.source)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := range animation.Delay {
+		animation.Delay[n] = 100
+	}
+	var encoded bytes.Buffer
+	if err = gif.EncodeAll(&encoded, animation); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(f.source, encoded.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	v := f.prepare(t, "gif")
+	if !v.Options.NativeGIF || v.FrameCount != 6 || v.Options.End != 6 {
+		t.Fatal("slow GIF timing changed", v)
+	}
+	page := success[mediaedit.FramePage](t, f.service.FrameStatus(t.Context(), mediaedit.FramesRequest{ID: v.ID}))
+	if page.State != "ready" || page.Count != 6 || len(page.Times) != 6 {
+		t.Fatal("missing GIF thumbnails", page)
+	}
+	for n, at := range page.Times {
+		if at != float64(n) {
+			t.Fatal("original frame timing changed", page.Times)
+		}
+	}
+	if !bytes.Equal(encoded.Bytes(), readFile(t, f.source)) {
+		t.Fatal("source GIF modified")
+	}
+}
+
 func gifFixtureFrames(t *testing.T, repeat int) *fixture {
 	f := newFixture(t)
 	f.source = filepath.Join(f.root, "source.gif")
