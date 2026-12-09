@@ -8,9 +8,9 @@ beforeEach(() => {
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
 })
-afterEach(() => { player?.destroy(); player=undefined; document.body.replaceChildren(); vi.useRealTimers(); vi.restoreAllMocks() })
-function setup() {
-    player=mountVideoPlayer(document.body,{src:'/fixture.mp4',title:'영상'})
+afterEach(() => { player?.destroy(); player=undefined; document.body.replaceChildren(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+function setup(options: Parameters<typeof mountVideoPlayer>[1] = {}) {
+    player=mountVideoPlayer(document.body,{src:'/fixture.mp4',title:'영상',...options})
     const video=player.video
     Object.defineProperty(video,'duration',{value:1000,configurable:true})
     vi.spyOn(video,'getBoundingClientRect').mockReturnValue({left:0,width:800} as DOMRect)
@@ -18,6 +18,58 @@ function setup() {
     return video
 }
 const button=(label:string)=>document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+function frameKey(key: ',' | '.', target: EventTarget = player!.root) {
+    const event = new KeyboardEvent('keydown', { key, code: key === ',' ? 'Comma' : 'Period', bubbles: true, cancelable: true })
+    target.dispatchEvent(event)
+    return event
+}
+it('pauses and finds individual variable-rate frames in either direction, reusing the loaded window', async () => {
+    const video = setup({ fileId: 19 })
+    Object.defineProperty(video,'paused',{value:false,configurable:true})
+    vi.mocked(video.pause).mockImplementationOnce(() => Object.defineProperty(video, 'paused', { value: true, configurable: true }))
+    const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ start: 0, end: 1, atStart: true, atEnd: true, times: [0, .025, .09, .12, .27] }) })
+    vi.stubGlobal('fetch', fetcher)
+    video.currentTime = .08
+    expect(frameKey('.', button('재생')).defaultPrevented).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(video.pause).toHaveBeenCalledOnce()
+    expect(video.currentTime).toBeCloseTo(.105, 6)
+    expect(frameKey('.').defaultPrevented).toBe(true)
+    expect(video.currentTime).toBeCloseTo(.14, 6)
+    expect(frameKey(',').defaultPrevented).toBe(true)
+    expect(video.currentTime).toBeCloseTo(.105, 6)
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/files/19/frame-times?time=0.08', expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    video.currentTime = 0
+    frameKey(',')
+    expect(video.currentTime).toBe(0)
+    video.currentTime = .29
+    frameKey('.')
+    expect(video.currentTime).toBe(.29)
+})
+it('preserves input focus and ignores a pending frame window after a regular seek', async () => {
+    const video = setup({ fileId: 20 })
+    let resolve!: (response: unknown) => void
+    const fetcher = vi.fn((_url: string, _options: RequestInit) => new Promise(value => { resolve = value }))
+    vi.stubGlobal('fetch', fetcher)
+    const timeline = document.querySelector<HTMLInputElement>('.sbp-timeline')!
+    expect(frameKey('.', timeline).defaultPrevented).toBe(false)
+    expect(fetcher).not.toHaveBeenCalled()
+    frameKey('.')
+    frameKey('.')
+    expect(fetcher).toHaveBeenCalledOnce()
+    const signal = fetcher.mock.calls[0][1].signal
+    timeline.value = '25'
+    timeline.dispatchEvent(new Event('input'))
+    expect(signal?.aborted).toBe(true)
+    resolve({ ok: true, json: async () => ({ start: 0, end: 1, atStart: true, atEnd: false, times: [0, .03, .06] }) })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(video.currentTime).toBe(25)
+})
+it('leaves frame keys available to other controls in an audio player', () => {
+    setup({ fileId: 21, kind: 'audio' })
+    expect(frameKey('.').defaultPrevented).toBe(false)
+    expect(frameKey(',').defaultPrevented).toBe(false)
+})
 it('keeps all eight jumps outside the video screen and clamps both ends',()=>{
     const video=setup()
     expect([...document.querySelectorAll('.sbp-jumps button')].map(el=>el.textContent)).toEqual(['-5분','-1분','-30초','-10초','+10초','+30초','+1분','+5분'])

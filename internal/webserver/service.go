@@ -56,6 +56,8 @@ type Service struct {
 	capacity           chan struct{}
 	cancel             context.CancelFunc
 	editor             *mediaedit.Service
+	videoFrames        http.Handler
+	thumbnailPriority  http.Handler
 	editing            bool
 	csrf               string
 	editLast           time.Time
@@ -93,6 +95,12 @@ func (s *Service) snapshot() Status {
 
 //wails:ignore
 func (s *Service) ConfigureEditor(editor *mediaedit.Service) { s.editor = editor }
+
+//wails:ignore
+func (s *Service) ConfigureVideoFrames(handler http.Handler) { s.videoFrames = handler }
+
+//wails:ignore
+func (s *Service) ConfigureThumbnailPriority(handler http.Handler) { s.thumbnailPriority = handler }
 
 //wails:ignore
 func (s *Service) ConfigureDownloader(downloader *download.Service) {

@@ -18,6 +18,22 @@ export function createViewerQueue(values, startId, random = Math.random) {
         get hasNext() { return position + 1 < timeline.length || repeat && ids.length > 0; },
         get shuffled() { return shuffled; },
         get repeat() { return repeat; },
+        neighbors(distance) {
+            if (ids.length < 2) return [];
+            const nearby = new Set();
+            let ahead = position, behind = position;
+            for (let step = 0; step < distance; step++) {
+                if (ahead + 1 < timeline.length) ahead++;
+                else if (!repeat) ahead -= ahead % ids.length;
+                else ahead = shuffled ? timeline.length : 0;
+                // A new shuffle cycle is only determined by actual navigation.
+                if (ahead < timeline.length) nearby.add(timeline[ahead]);
+                behind = behind > 0 ? behind - 1 : ids.length - 1;
+                nearby.add(timeline[behind]);
+            }
+            nearby.delete(timeline[position]);
+            return [...nearby];
+        },
         setRepeat(value) { repeat = Boolean(value); },
         setShuffle(value) {
             if (shuffled === Boolean(value)) return;

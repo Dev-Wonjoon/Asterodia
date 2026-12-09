@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -12,6 +13,7 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,11 +52,18 @@ type Service struct {
 	closed         bool
 	started        bool
 	scanRequested  bool
+	logTimings     bool
+	workerLimit    int
 }
 
 func NewService(db *sql.DB, cache, ffmpeg string, notify func(int64)) *Service {
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{db: db, cache: cache, ffmpeg: ffmpeg, notify: notify, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1)}
+	workers := 1
+	if os.Getenv("ASTERODIA_THUMBNAIL_WORKERS") == "2" {
+		workers = 2
+	}
+	s := &Service{db: db, cache: cache, ffmpeg: ffmpeg, notify: notify, ctx: ctx, cancel: cancel,
+		wake: make(chan struct{}, 1), logTimings: os.Getenv("ASTERODIA_THUMBNAIL_TIMINGS") == "1", workerLimit: workers}
 	return s
 }
 
@@ -129,17 +138,19 @@ func (s *Service) Retry(ctx context.Context, req Request) api.Result {
 	}
 	current := status.Data.(Status)
 	if !current.CanRetry {
-		if current.State == "pending" || current.State == "running" || current.State == "registered" {
+		if current.State == "running" || current.State == "registered" {
 			return status
 		}
-		return api.Failure("NOT_RETRYABLE", "이 파일은 썸네일을 생성할 수 없습니다")
+		if current.State != "pending" {
+			return api.Failure("NOT_RETRYABLE", "이 파일은 썸네일을 생성할 수 없습니다")
+		}
 	}
-	if err := s.schedule(ctx, req); err != nil {
+	if err := s.schedule(ctx, req, retryPriority); err != nil {
 		return api.Failure("INTERNAL_ERROR", err.Error())
 	}
 	return s.Get(ctx, req)
 }
-func (s *Service) schedule(ctx context.Context, req Request) error {
+func (s *Service) schedule(ctx context.Context, req Request, priority int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -154,9 +165,7 @@ func (s *Service) schedule(ctx context.Context, req Request) error {
 	if thumbnailExists(thumb) {
 		return nil
 	}
-	payload, _ := json.Marshal(req)
-	now := time.Now().UnixMilli()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO maintenance_task(id,kind,state,owner_kind,payload_json,created_at,updated_at) SELECT lower(hex(randomblob(16))),'preview_generation','pending','system',?,?,? WHERE NOT EXISTS(SELECT 1 FROM maintenance_task WHERE kind='preview_generation' AND state IN ('pending','running') AND json_extract(payload_json,'$.fileId')=? AND json_extract(payload_json,'$.mediaId')=?)`, string(payload), now, now, req.FileID, req.MediaID)
+	err := enqueueThumbnail(ctx, s.db, req, priority, 0, true)
 	if err == nil {
 		s.signal()
 	}
@@ -180,27 +189,37 @@ func (s *Service) ScheduleMedia(mediaID int64) {
 	}
 	rows.Close()
 	for _, id := range ids {
-		_ = s.schedule(s.ctx, Request{mediaID, id})
+		_ = s.schedule(s.ctx, Request{mediaID, id}, newFilePriority)
 	}
 }
 func (s *Service) worker() {
 	defer s.wg.Done()
+	// One dispatcher owns the queue order and backfill cursor for all conversion slots.
+	active := make(chan struct{}, s.workerLimit)
 	var cursor int64
 	scanning := false
+	priorityTurns := 0
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-s.wake:
 		}
+	drain:
 		for s.ctx.Err() == nil {
+			select {
+			case active <- struct{}{}:
+			default:
+				break drain
+			}
 			if !scanning && s.takeScanRequest() {
 				scanning = true
 				cursor = 0
 			}
-			var id, payload string
-			err := s.db.QueryRowContext(s.ctx, "SELECT id,payload_json FROM maintenance_task WHERE kind='preview_generation' AND state='pending' ORDER BY created_at,rowid LIMIT 1").Scan(&id, &payload)
+			claimStarted := time.Now()
+			id, payload, createdAt, err := s.claimThumbnail(s.ctx, priorityTurns >= priorityBurst)
 			if err != nil {
+				<-active
 				if err == sql.ErrNoRows && scanning {
 					var more bool
 					cursor, more, err = s.backfillBatch(s.ctx, cursor)
@@ -211,31 +230,56 @@ func (s *Service) worker() {
 				}
 				break
 			}
-			if _, err = s.db.ExecContext(s.ctx, "UPDATE maintenance_task SET state='running',try_count=try_count+1,updated_at=? WHERE id=?", time.Now().UnixMilli(), id); err != nil {
-				break
+			priorityTurns = (priorityTurns + 1) % (priorityBurst + 1)
+			timing := thumbnailTiming{
+				queueWait: time.Duration(max(0, claimStarted.UnixMilli()-createdAt)) * time.Millisecond,
+				claimDB:   time.Since(claimStarted),
 			}
-			var req Request
-			err = json.Unmarshal([]byte(payload), &req)
-			if err == nil {
-				err = s.generate(s.ctx, req)
-			}
-			state := "completed"
-			var message any
-			if err != nil {
-				state = "failed"
-				message = err.Error()
-				if s.ctx.Err() != nil {
-					state = "pending"
-					message = nil
-				}
-			}
-			_, _ = s.db.ExecContext(context.Background(), "UPDATE maintenance_task SET state=?,last_error=?,updated_at=? WHERE id=?", state, message, time.Now().UnixMilli(), id)
-			if s.notify != nil {
-				s.notify(req.MediaID)
-			}
+			s.wg.Go(func() {
+				defer func() {
+					<-active
+					s.signal()
+				}()
+				s.processThumbnail(id, payload, timing)
+			})
 		}
 	}
 }
+
+type thumbnailTiming struct {
+	queueWait, claimDB, readDB, verifySource, convert, publishLock, publishDB, finishDB time.Duration
+}
+
+func (s *Service) processThumbnail(id, payload string, timing thumbnailTiming) {
+	var req Request
+	err := json.Unmarshal([]byte(payload), &req)
+	if err == nil {
+		err = s.generate(s.ctx, req, &timing)
+	}
+	state := "completed"
+	var message any
+	if err != nil {
+		state = "failed"
+		message = err.Error()
+		if s.ctx.Err() != nil {
+			state = "pending"
+			message = nil
+		}
+	}
+	finishStarted := time.Now()
+	_, dbErr := s.db.ExecContext(context.Background(), "UPDATE maintenance_task SET state=?,last_error=?,updated_at=? WHERE id=?", state, message, finishStarted.UnixMilli(), id)
+	timing.finishDB = time.Since(finishStarted)
+	if s.logTimings {
+		slog.Info("thumbnail timing", "file_id", req.FileID, "state", state, "finish_saved", dbErr == nil,
+			"queue_wait", timing.queueWait, "claim_db", timing.claimDB, "read_db", timing.readDB,
+			"verify_source", timing.verifySource, "convert", timing.convert, "publish_lock", timing.publishLock,
+			"publish_db", timing.publishDB, "finish_db", timing.finishDB)
+	}
+	if s.notify != nil {
+		s.notify(req.MediaID)
+	}
+}
+
 func sourceHash(ctx context.Context, path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -259,11 +303,17 @@ func sourceHash(ctx context.Context, path string) (string, error) {
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
-func (s *Service) generate(ctx context.Context, req Request) error {
+func (s *Service) generate(ctx context.Context, req Request, timing *thumbnailTiming) error {
 	var path, kind string
-	var hash *string
-	if err := s.db.QueryRowContext(ctx, "SELECT filepath,kind,content_hash FROM media_file WHERE id=? AND media_id=?", req.FileID, req.MediaID).Scan(&path, &kind, &hash); err != nil {
+	var hash, thumb *string
+	phaseStarted := time.Now()
+	err := s.db.QueryRowContext(ctx, "SELECT filepath,kind,content_hash,thumbnail_path FROM media_file WHERE id=? AND media_id=?", req.FileID, req.MediaID).Scan(&path, &kind, &hash, &thumb)
+	timing.readDB = time.Since(phaseStarted)
+	if err != nil {
 		return err
+	}
+	if thumbnailExists(thumb) {
+		return nil
 	}
 	storedKind := kind
 	kind = thumbnailKind(kind, path)
@@ -277,7 +327,9 @@ func (s *Service) generate(ctx context.Context, req Request) error {
 	if !before.Mode().IsRegular() {
 		return fmt.Errorf("원본이 일반 파일이 아닙니다")
 	}
+	phaseStarted = time.Now()
 	fingerprint, err := sourceHash(ctx, path)
+	timing.verifySource = time.Since(phaseStarted)
 	if err != nil {
 		return err
 	}
@@ -296,20 +348,82 @@ func (s *Service) generate(ctx context.Context, req Request) error {
 	tmp := temp.Name()
 	temp.Close()
 	defer os.Remove(tmp)
+
+	phaseStarted = time.Now()
+	err = s.renderThumbnail(ctx, req.FileID, kind, path, tmp)
+	timing.convert = time.Since(phaseStarted)
+	if err != nil {
+		return err
+	}
+	preview, err := os.Open(tmp)
+	if err != nil {
+		return err
+	}
+	previewSize, _, decodeErr := image.DecodeConfig(preview)
+	preview.Close()
+	if decodeErr != nil || previewSize.Width < 1 || previewSize.Height < 1 || previewSize.Width > 480 || previewSize.Height > 480 {
+		return fmt.Errorf("생성된 썸네일 이미지를 확인할 수 없습니다")
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	phaseStarted = time.Now()
+	current, err := sourceHash(ctx, path)
+	timing.verifySource += time.Since(phaseStarted)
+	if err != nil {
+		return err
+	}
+	if before.Size() != after.Size() || before.ModTime() != after.ModTime() || fingerprint != current {
+		return fmt.Errorf("썸네일 생성 중 원본이 변경되었습니다")
+	}
+	phaseStarted = time.Now()
+	s.mu.Lock()
+	timing.publishLock = time.Since(phaseStarted)
+	defer s.mu.Unlock()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err = os.Rename(tmp, dest); err != nil {
+		return err
+	}
+	phaseStarted = time.Now()
+	result, err := s.db.ExecContext(ctx, "UPDATE media_file SET thumbnail_path=?,thumbnail_origin='app_generated',kind=? WHERE id=? AND media_id=? AND filepath=? AND content_hash IS ? AND kind=?", dest, kind, req.FileID, req.MediaID, path, hash, storedKind)
+	timing.publishDB = time.Since(phaseStarted)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("등록된 원본 정보가 변경되었습니다")
+	}
+	return nil
+}
+
+func (s *Service) renderThumbnail(ctx context.Context, fileID int64, kind, path, tmp string) error {
 	switch kind {
 	case "image":
+		isWebP := strings.EqualFold(filepath.Ext(path), ".webp")
+		var imageErr error
 		_, imageEngineError := os.Stat(s.imageInspectorPath())
 		if s.imageInspector != nil && imageEngineError == nil {
-			if e := s.imageInspector.ImagePreview(ctx, path, tmp); e != nil {
-				return e
+			imageErr = s.imageInspector.ImagePreview(ctx, path, tmp)
+			if imageErr == nil || !isWebP {
+				return imageErr
 			}
-			break
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 		}
-		if strings.EqualFold(filepath.Ext(path), ".webp") {
-			if e := (engine.VideoEditor{FFmpeg: s.ffmpeg}).WebPThumbnail(ctx, path, tmp); e != nil {
-				return e
+		if isWebP {
+			fallbackErr := (engine.VideoEditor{FFmpeg: s.ffmpeg}).WebPThumbnail(ctx, path, tmp)
+			if fallbackErr != nil && imageErr != nil {
+				return errors.Join(imageErr, fmt.Errorf("FFmpeg WebP 재시도 실패: %w", fallbackErr))
 			}
-			break
+			return fallbackErr
 		}
 		f, e := os.Open(path)
 		if e != nil {
@@ -371,55 +485,12 @@ func (s *Service) generate(ctx context.Context, req Request) error {
 			return closeErr
 		}
 	case "audio":
-		if err = s.audioArtwork(ctx, req.FileID, path, tmp); err != nil {
-			return err
-		}
+		return s.audioArtwork(ctx, fileID, path, tmp)
 	case "video":
-		_, err = new(engine.ProcessRunner).Run(ctx, engine.ProcessRequest{Executable: s.ffmpeg, Directory: s.cache, Timeout: time.Minute, Arguments: []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file,pipe", "-i", path, "-frames:v", "1", "-vf", "scale=480:480:force_original_aspect_ratio=decrease", "-update", "1", tmp}})
-		if err != nil {
-			return err
-		}
+		_, err := new(engine.ProcessRunner).Run(ctx, engine.ProcessRequest{Executable: s.ffmpeg, Directory: s.cache, Timeout: time.Minute, Arguments: []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file,pipe", "-i", path, "-frames:v", "1", "-vf", "scale=480:480:force_original_aspect_ratio=decrease", "-update", "1", tmp}})
+		return err
 	default:
 		return fmt.Errorf("썸네일을 지원하지 않는 파일입니다")
-	}
-	preview, err := os.Open(tmp)
-	if err != nil {
-		return err
-	}
-	previewSize, _, decodeErr := image.DecodeConfig(preview)
-	preview.Close()
-	if decodeErr != nil || previewSize.Width < 1 || previewSize.Height < 1 || previewSize.Width > 480 || previewSize.Height > 480 {
-		return fmt.Errorf("생성된 썸네일 이미지를 확인할 수 없습니다")
-	}
-	after, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	current, err := sourceHash(ctx, path)
-	if err != nil {
-		return err
-	}
-	if before.Size() != after.Size() || before.ModTime() != after.ModTime() || fingerprint != current {
-		return fmt.Errorf("썸네일 생성 중 원본이 변경되었습니다")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err = os.Rename(tmp, dest); err != nil {
-		return err
-	}
-	result, err := s.db.ExecContext(ctx, "UPDATE media_file SET thumbnail_path=?,thumbnail_origin='app_generated',kind=? WHERE id=? AND media_id=? AND filepath=? AND content_hash IS ? AND kind=?", dest, kind, req.FileID, req.MediaID, path, hash, storedKind)
-	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return fmt.Errorf("등록된 원본 정보가 변경되었습니다")
 	}
 	return nil
 }

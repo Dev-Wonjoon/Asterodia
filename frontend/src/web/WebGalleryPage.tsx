@@ -8,6 +8,7 @@ import type { GallerySort, MediaFileDto, MediaFilter, MediaSummaryDto } from '@c
 import { createGalleryStore } from '../features/gallery/galleryStore'
 import { GalleryCard, galleryGridClass } from '../features/gallery/GalleryCard'
 import { useGalleryExpansionMotion } from '../features/gallery/useGalleryExpansionMotion'
+import { thumbnailPriorityTarget, useThumbnailPriority } from '../features/gallery/useThumbnailPriority'
 import { useVirtualGallery } from '../features/gallery/useVirtualGallery'
 import { galleryDisplayKey } from '../features/gallery/useGallerySelection'
 import { GalleryCardActions } from '../features/gallery/GalleryCardActions'
@@ -54,6 +55,22 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
     const editor = useRef<MediaEditControls>(null), serial = useRef(0)
     const [editEnabled, setEditEnabled] = useState(false), [editBusy, setEditBusy] = useState(false), [error, setError] = useState('')
     const [viewer, setViewer] = useState<{ mediaId: number; fileId?: number } | null>(null)
+    const [readyThumbnails, setReadyThumbnails] = useState(new Set<number>())
+    const [readyCovers, setReadyCovers] = useState(new Map<number, number>())
+    useThumbnailPriority(grid, root, list.page.data, virtual.indices.join(','), explorerId === null && !viewer,
+        (fileIds, covers) => {
+            if (fileIds.length) setReadyThumbnails(previous => new Set([...previous, ...fileIds].slice(-256)))
+            if (covers.length) setReadyCovers(previous => {
+                const next = new Map(previous)
+                for (const { mediaId, fileId } of covers) { next.delete(mediaId); next.set(mediaId, fileId) }
+                return new Map([...next].slice(-256))
+            })
+        })
+    const resolveGalleryImage = useCallback((path: string | null | undefined) => {
+        const url = toMediaUrl(path)
+        const thumbnail = url?.match(/^\/api\/files\/(\d+)\/thumbnail$/)
+        return thumbnail && readyThumbnails.has(Number(thumbnail[1])) ? url + '?ready=1' : url
+    }, [readyThumbnails])
     const [conversionSelection, setConversionSelection] = useState<Record<string, MoveSelection>>({})
     const [conversion, setConversion] = useState<MoveSelection[] | null>(null)
     const closeViewer = useCallback(() => setViewer(null), [])
@@ -150,12 +167,13 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
                 <div ref={grid} className={galleryGridClass + ' motion-gallery-grid'} style={virtual.style} aria-label={translate("common.mediaList")} aria-busy={busy}>
                     {virtual.indices.map(index => {
                         const media = list.page.data[index]
-                        return <div key={galleryDisplayKey(media)} data-gallery-key={galleryDisplayKey(media)} style={virtual.slotStyle(index)}><GalleryCard
+                        const readyCover = readyCovers.get(media.id)
+                        return <div key={galleryDisplayKey(media)} data-gallery-key={galleryDisplayKey(media)} {...thumbnailPriorityTarget(media)} style={virtual.slotStyle(index)}><GalleryCard
                         media={media} details={details} active={detail.mediaId === media.id} disabled={busy} viewDisabled={busy}
                         selectionKey={media.galleryFile ? `file:${media.galleryFile.id}` : `media:${media.id}`}
                         selected={selectedKey === (media.galleryFile ? `file:${media.galleryFile.id}` : `media:${media.id}`)}
                         onSelect={() => setSelectedKey(media.galleryFile ? `file:${media.galleryFile.id}` : `media:${media.id}`)}
-                        previewPath={media.galleryFile?.thumbnailPath ?? media.cover?.path ?? null} resolveUrl={toMediaUrl}
+                        previewPath={media.galleryFile?.thumbnailPath ?? media.cover?.path ?? (readyCover ? '/api/files/' + readyCover + '/thumbnail' : null)} resolveUrl={resolveGalleryImage}
                         selection={editEnabled && <label className={'absolute z-10 rounded bg-[var(--bg-sidebar)] p-2 ' + (details ? 'left-1 top-1/2 -translate-y-1/2' : 'right-2 top-2')} onClick={event => event.stopPropagation()}><input type="checkbox" aria-label={translate('conversion.selectItem', { title: media.title })} checked={Boolean(conversionSelection[galleryDisplayKey(media)])} disabled={busy} onChange={event => {
                             const checked = event.target.checked
                             setConversionSelection(previous => { const next = { ...previous }; const key = galleryDisplayKey(media); if (checked) next[key] = { mediaId: media.id, revision: media.revision, ...(media.galleryFile ? { fileIds: [media.galleryFile.id] } : {}) }; else delete next[key]; return next })

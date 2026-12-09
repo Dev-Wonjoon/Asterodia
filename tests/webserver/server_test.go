@@ -312,6 +312,95 @@ func TestReadOnlyLibraryAndPrivacy(t *testing.T) {
 	}
 }
 
+func TestFileInfoIdentifiesPreviewVariantsWithoutExposingPaths(t *testing.T) {
+	f := newFixture(t)
+	_, fileID, original := f.seed(t, "original", "image", ".png")
+	_, _, derivative := f.seed(t, "derivative", "image", ".png")
+	status(t, f.server.Start())
+	endpoint := fmt.Sprintf("/api/files/%d/info", fileID)
+	assertVariants := func(preview, thumbnail bool) {
+		t.Helper()
+		code, _, body := f.request(t, "GET", endpoint, nil)
+		var info map[string]any
+		if err := json.Unmarshal(body, &info); code != 200 || err != nil {
+			t.Fatalf("file info: %d, %v", code, err)
+		}
+		if info["hasPreview"] != preview || info["hasThumbnail"] != thumbnail {
+			t.Fatalf("preview flags: %v", info)
+		}
+		for _, key := range []string{"filepath", "previewPath", "thumbnailPath"} {
+			if _, ok := info[key]; ok {
+				t.Fatalf("file info exposed %s", key)
+			}
+		}
+	}
+	assertVariants(false, false)
+	if _, err := f.db.Exec("UPDATE media_file SET preview_path=?,thumbnail_path=?,thumbnail_origin='app_generated' WHERE id=?", original, derivative, fileID); err != nil {
+		t.Fatal(err)
+	}
+	assertVariants(false, true)
+	if _, err := f.db.Exec("UPDATE media_file SET preview_path=? WHERE id=?", derivative, fileID); err != nil {
+		t.Fatal(err)
+	}
+	assertVariants(true, true)
+}
+
+func TestVideoFrameTimesRouteUsesTheWebSession(t *testing.T) {
+	f := newFixture(t)
+	f.server.ConfigureVideoFrames(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("id") != "12" || r.URL.Query().Get("time") != "3.25" {
+			t.Error("frame route did not pass the file ID and time")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	started := status(t, f.server.Start())
+	endpoint := "/api/files/12/frame-times?time=3.25"
+	client := &http.Client{Timeout: 3 * time.Second}
+	response, err := client.Get(started.URL + endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated frame times: %d", response.StatusCode)
+	}
+	if code, _, _ := f.request(t, "GET", endpoint, nil); code != http.StatusNoContent {
+		t.Fatalf("frame times: %d", code)
+	}
+}
+
+func TestThumbnailPriorityRouteUsesTheWebSession(t *testing.T) {
+	f := newFixture(t)
+	f.server.ConfigureThumbnailPriority(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ FileIDs []int64 }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.FileIDs) != 1 || request.FileIDs[0] != 12 {
+			t.Error("thumbnail priority route did not preserve the payload")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	started := status(t, f.server.Start())
+	send := func(client *http.Client, origin string, expected int) {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodPost, started.URL+"/api/thumbnails/priority", strings.NewReader(`{"fileIds":[12]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Origin", origin)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != expected {
+			t.Fatalf("thumbnail priority status: %d, want %d", response.StatusCode, expected)
+		}
+	}
+	send(&http.Client{Timeout: 3 * time.Second}, started.URL, http.StatusUnauthorized)
+	send(f.client, "https://example.invalid", http.StatusForbidden)
+	send(f.client, started.URL, http.StatusNoContent)
+}
+
 func TestMediaRangesAndRegisteredIDs(t *testing.T) {
 	f := newFixture(t)
 	_, fileID, path := f.seed(t, "video", "video", ".mp4")

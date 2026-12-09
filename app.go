@@ -85,6 +85,8 @@ func applicationServices(
 	inspector := engine.LocalInspector{FFprobe: filepath.Join(paths.Bin, "ffprobe.exe"), FFmpeg: filepath.Join(paths.Bin, "ffmpeg.exe"), ImageMagick: filepath.Join(paths.Bin, "imagemagick", "magick.exe"), Cache: paths.Cache}
 	thumb.UpdateGate = updateGate
 	thumb.ConfigureImages(inspector)
+	thumbnailPriority := thumb.PriorityHandler()
+	web.ConfigureThumbnailPriority(thumbnailPriority)
 	importInspector := inspector
 	importInspector.InspectionThreads = 1
 	localImporter := localimport.NewService(db, importInspector, func() (string, error) {
@@ -145,13 +147,16 @@ func applicationServices(
 	})
 	mover.ConfigureInspector(inspector)
 	mover.UpdateGate = updateGate
-	editor := mediaedit.NewService(db, filepath.Join(paths.Cache, "mediaedit"), engine.VideoEditor{FFmpeg: filepath.Join(paths.Bin, "ffmpeg.exe"), FFprobe: filepath.Join(paths.Bin, "ffprobe.exe")}, config.GetEditOutputDirectory, func(id int64) {
+	videoEditor := engine.VideoEditor{FFmpeg: filepath.Join(paths.Bin, "ffmpeg.exe"), FFprobe: filepath.Join(paths.Bin, "ffprobe.exe")}
+	editor := mediaedit.NewService(db, filepath.Join(paths.Cache, "mediaedit"), videoEditor, config.GetEditOutputDirectory, func(id int64) {
 		thumb.ScheduleMedia(id)
 		if app := application.Get(); app != nil {
 			app.Event.Emit("media:thumbnail-updated", id)
 		}
 	})
 	web.ConfigureEditor(editor)
+	videoFrames := media.VideoFrameTimesHandler(catalog, videoEditor)
+	web.ConfigureVideoFrames(videoFrames)
 	editor.UpdateGate = updateGate
 	var once sync.Once
 	cleaner := maintenance.NewCleaner(db)
@@ -235,12 +240,16 @@ func applicationServices(
 		application.NewService(desktopService),
 	}, func(next http.Handler) http.Handler {
 		mediaHandler := desktop.MediaMiddleware(db, filepath.Join(paths.Cache, "previews"))(next)
+		mux := http.NewServeMux()
+		mux.Handle(media.VideoFrameTimesRoute, videoFrames)
+		mux.Handle("POST "+thumbnail.PriorityPath, thumbnailPriority)
+		mux.Handle("/", mediaHandler)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/edit-assets/") {
 				editor.Assets().ServeHTTP(w, r)
 				return
 			}
-			mediaHandler.ServeHTTP(w, r)
+			mux.ServeHTTP(w, r)
 		})
 	}, closeAll, nil
 }

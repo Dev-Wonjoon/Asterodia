@@ -10,7 +10,7 @@ beforeEach(() => {
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
 })
-afterEach(() => { viewer?.destroy(); viewer = undefined; document.body.replaceChildren(); document.body.style.overflow = ''; vi.restoreAllMocks() })
+afterEach(() => { viewer?.destroy(); viewer = undefined; document.body.replaceChildren(); document.body.style.overflow = ''; vi.restoreAllMocks(); vi.unstubAllGlobals() })
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve() }
 const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('.sb-viewer button')].find(node => node.textContent === text)!
 const option = (text: string) => [...document.querySelectorAll<HTMLLabelElement>('.sbv-options label')].find(node => node.textContent === text)!.querySelector('input')!
@@ -78,6 +78,67 @@ it('jumps within the displayed shuffle cycle and preserves previous-cycle histor
     expect(createViewerQueue([], 0).jump(0)).toBe(false)
 })
 
+it('peeks at five queued neighbors on each side without moving the viewer or choosing a future shuffle', () => {
+    const ids = Array.from({ length: 14 }, (_, index) => index + 1)
+    const queue = createViewerQueue(ids, 7)
+    expect(queue.neighbors(5)).toEqual([8, 6, 9, 5, 10, 4, 11, 3, 12, 2])
+    expect(queue.current).toBe(7)
+    queue.jump(13)
+    expect(queue.neighbors(5)).toEqual([1, 13, 2, 12, 3, 11, 4, 10, 5, 9])
+    expect(queue.current).toBe(14)
+
+    const random = vi.fn(() => .25)
+    const shuffled = createViewerQueue([1, 2, 3, 4], 1, random)
+    shuffled.setShuffle(true); shuffled.jump(3); shuffled.setRepeat(true)
+    const previous = shuffled.neighbors(1)
+    expect(previous).toHaveLength(1)
+    expect(random).toHaveBeenCalledTimes(2)
+    expect(shuffled.previous()).toBe(previous[0])
+})
+
+it('loads the two nearest previews after the current image and reuses one until the next original loads', async () => {
+    const ids = Array.from({ length: 15 }, (_, index) => index + 1)
+    const getFile = vi.fn(async (id: number) => ({
+        id, title: '사진 ' + id, kind: id === 9 ? 'video' : 'image',
+        hasPreview: id !== 6 && id !== 5, hasThumbnail: id === 6,
+    }))
+    const requests = new Map<string, { response: ReturnType<typeof deferred<Response>>; signal: AbortSignal }>()
+    const fetcher = vi.fn((url: string, { signal }: RequestInit) => {
+        const response = deferred<Response>()
+        requests.set(url, { response, signal: signal! })
+        signal!.addEventListener('abort', () => response.reject(signal!.reason), { once: true })
+        return response.promise
+    })
+    vi.stubGlobal('fetch', fetcher)
+    viewer = mountMediaViewer({ mediaId: 9, fileId: 7, getSequence: async () => ({ ids }), getFile,
+        contentURL: file => '/content/' + file.id, previewURL: file => '/preview/' + file.id, thumbnailURL: file => '/thumbnail/' + file.id })
+    const original = () => document.querySelector<HTMLImageElement>('.sbv-viewport > img:not([data-viewer-preview])')!
+    const placeholder = () => document.querySelector<HTMLImageElement>('[data-viewer-preview]')
+    await flush()
+    expect(fetcher).not.toHaveBeenCalled()
+    expect(getFile).toHaveBeenCalledExactlyOnceWith(7)
+    original().dispatchEvent(new Event('load')); await flush()
+    expect([...requests.keys()]).toEqual(['/preview/8', '/thumbnail/6'])
+
+    requests.get('/preview/8')!.response.resolve(new window.Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/png' } }))
+    await vi.waitFor(() => expect([...requests.keys()]).toEqual(['/preview/8', '/thumbnail/6', '/preview/10']))
+    expect(getFile.mock.calls.map(([id]) => id)).toEqual([7, 8, 6, 9, 5, 10])
+    button('다음 →').click(); await flush()
+    expect(viewer.currentFile?.id).toBe(8)
+    expect(getFile.mock.calls.filter(([id]) => id === 8)).toHaveLength(1)
+    expect(document.querySelector('.sbv-status')?.textContent).toBe('사진 8')
+    expect(placeholder()?.getAttribute('src')).toMatch(/^data:image\/png;base64,/)
+    expect(original().getAttribute('src')).toBe('/content/8')
+    expect(original().style.opacity).toBe('0')
+    original().dispatchEvent(new Event('load'))
+    expect(placeholder()).toBeNull()
+    expect(original().style.opacity).toBe('')
+
+    viewer.destroy()
+    expect(requests.get('/thumbnail/6')!.signal.aborted).toBe(true)
+    expect(requests.get('/preview/10')!.signal.aborted).toBe(true)
+})
+
 it.each(['button', 'keyboard'])('wraps from the first video to the last image using the previous %s', async input => {
     const getFile = setup(); await flush()
     expect(option('앨범 반복').checked).toBe(false)
@@ -123,6 +184,30 @@ it('seeks video with J and L, retains arrow file navigation, and protects contro
     send(video, 'ArrowRight'); await flush(); expect(getFile).toHaveBeenLastCalledWith(2)
     const audio = document.querySelector('audio')!; Object.defineProperty(audio, 'duration', { value: 100, configurable: true }); audio.currentTime = 15
     send(audio, 'j'); expect(audio.currentTime).toBe(10)
+})
+it('routes frame stepping to the selected video in the fullscreen viewer', async () => {
+    const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ start: 0, end: 1, atStart: true, atEnd: true, times: [0, .04, .10, .14] }) })
+    vi.stubGlobal('fetch', fetcher)
+    setup(); await flush()
+    const video = document.querySelector('video')!
+    Object.defineProperty(video, 'duration', { value: 1, configurable: true })
+    video.currentTime = .05
+    const viewport = document.querySelector<HTMLElement>('.sbv-viewport')!
+    viewport.focus()
+    const press = (key: string) => {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        viewport.dispatchEvent(event)
+        return event.defaultPrevented
+    }
+    expect(press('f')).toBe(true)
+    expect(press('.')).toBe(true)
+    await flush()
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/files/1/frame-times?time=0.05', expect.anything())
+    expect(video.currentTime).toBeCloseTo(.12, 5)
+    expect(press(',')).toBe(true)
+    expect(video.currentTime).toBeCloseTo(.06, 5)
+    expect(viewer!.currentFile?.id).toBe(1)
+    expect(viewer!.dialog.classList.contains('sbv-expanded')).toBe(true)
 })
 it('opens only the current file, navigates video and audio with arrows, and stops on close', async () => {
     const trigger = document.createElement('button'); document.body.append(trigger); trigger.focus()

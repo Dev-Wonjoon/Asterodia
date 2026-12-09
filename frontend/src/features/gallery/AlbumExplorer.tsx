@@ -197,6 +197,15 @@ function AlbumExplorerView({ visibility, mediaId, initialFilter, initial, rememb
         if (removableFiles) setAction({ kind: 'remove', fileIds: targets.flatMap(entry => entry.kind === 'file' ? [entry.file.id] : []) })
         else if (editable) setAction({ kind: 'delete', album: editable })
     }
+    function mouseNavigation(event: MouseEvent<HTMLElement>) {
+        if (event.button !== 3 && event.button !== 4) return
+        // Chromium uses an unhandled mouseup to navigate the browser history.
+        event.preventDefault()
+        event.stopPropagation()
+        if (blocked || blockingDialog()) return
+        if (event.button === 3) onBack()
+        else if (canForward) onForward()
+    }
     function keydown(event: KeyboardEvent) {
         if (event.defaultPrevented || event.nativeEvent.isComposing || blocked || (event.target as Element).closest('dialog')) return
         const target = event.target as Element
@@ -245,7 +254,7 @@ function AlbumExplorerView({ visibility, mediaId, initialFilter, initial, rememb
         return column === 'kind' ? translate(entry.file.kind === 'image' ? 'gallery.image' : entry.file.kind === 'video' ? 'media.video' : entry.file.kind === 'audio' ? 'media.audio' : 'media.file') : column === 'size' ? entry.file.filesize == null ? '—' : formatBytes(entry.file.filesize) : column === 'date' ? date(entry.file.createdAt) : duration(entry.file.duration)
     }
     const preview = (entry: AlbumEntry, large = false) => entry.kind === 'album' ? <Folder aria-hidden="true" className={large ? 'mx-auto h-24 w-24 text-amber-400' : 'size-5 shrink-0 text-amber-400'} /> : <MediaPreview path={entry.file.thumbnailPath ?? entry.file.previewPath ?? (entry.file.kind === 'image' ? entry.file.filepath : null)} title={entryTitle(entry)} className={large ? 'aspect-video w-full rounded object-contain' : 'size-8 shrink-0 rounded object-cover'} />
-    return <section aria-label={translate('explorer.title')} onKeyDown={keydown} className="flex h-full min-h-0 flex-col">
+    return <section aria-label={translate('explorer.title')} onKeyDown={keydown} onMouseUpCapture={mouseNavigation} className="flex h-full min-h-0 flex-col">
         {tagTargets && <GalleryBulkDialog count={new Set(tagTargets.map(entry => entry.kind === 'album' ? entry.album.id : entry.file.mediaId)).size} remove={false} onClose={() => setTagTargets(null)} onApply={names => void changeMetadata(tagTargets, names)} />}
         {metadataError && <p role="alert" className="text-sm text-red-500">{metadataError}</p>}
         {conversion && <BatchConvertPanel selection={conversion} allowReveal={allowReveal} onClose={() => setConversion(null)} onChanged={() => { reader.refresh(); onChanged() }} />}

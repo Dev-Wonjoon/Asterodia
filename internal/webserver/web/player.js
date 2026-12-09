@@ -1,10 +1,28 @@
 import { readPreference } from './preferences.js'
 import { translate, bindText, bindAttribute, localizeWidget } from './i18n.js'
-import { matchShortcut, isComposing } from './shortcuts.js';
+import { matchShortcut, isComposing, isTextInput } from './shortcuts.js';
 import { observePlayback } from './player-performance.js';
 const preferenceKey = 'asterodia:player-seek-seconds:v1';
 const audioPreferenceKey = 'asterodia:player-audio:v1';
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
+const isFrameShortcut = id => id === 'player.previousFrame' || id === 'player.nextFrame';
+
+// undefined requests another window. null means the video has no frame in
+// that direction. Seek inside the chosen frame to avoid boundary rounding.
+function adjacentFrameTime(window, position, direction, duration) {
+    if (!window) return undefined;
+    const { start, end, atStart, atEnd, times } = window;
+    if (position < start || (position >= end && !atEnd) || (position < times[0] && !atStart)) return undefined;
+    const after = times.findIndex(time => time > position + 0.000001);
+    const current = after < 0 ? times.length - 1 : Math.max(0, after - 1);
+    const target = current + direction;
+    if (target < 0) return atStart ? null : undefined;
+    if (target >= times.length) return atEnd ? null : undefined;
+    const next = times[target + 1] ?? (atEnd ? duration : undefined);
+    if (next === undefined) return undefined;
+    const frame = times[target];
+    return clamp(frame + Math.min(0.02, Math.max(0, next - frame) / 2), 0, duration);
+}
 export function readSeekSeconds() {
     try { const n = Number(readPreference(preferenceKey)); return Number.isInteger(n) && n >= 1 && n <= 300 ? n : 10; }
     catch { return 10; }
@@ -25,7 +43,7 @@ export function formatTime(value) {
 // Shared by the desktop WebView and the browser. Owns all listeners and timers.
 import { createFullscreenController } from './fullscreen.js';
 
-export function mountVideoPlayer(host, { src, kind = 'video', title = translate("media.videoTitle"), poster, onError, keyboardSeek = true, externalScreen = false, fullscreenAction, windowFullscreen, repeatState } = {}) {
+export function mountVideoPlayer(host, { src, fileId, kind = 'video', title = translate("media.videoTitle"), poster, onError, keyboardSeek = true, externalScreen = false, fullscreenAction, windowFullscreen, repeatState } = {}) {
     const doc = host.ownerDocument, root = doc.createElement('section');
     root.className = 'sb-player' + (kind === 'audio' ? ' sbp-audio' : ''); bindAttribute(root, 'aria-label', () => title + translate("player.player")); root.tabIndex = 0;
     const node = (tag, className, text) => { const el = doc.createElement(tag); if (className) el.className = className; if (typeof text === 'function') bindText(el, text); else if (text) bindText(el, () => text); return el; };
@@ -62,6 +80,9 @@ export function mountVideoPlayer(host, { src, kind = 'video', title = translate(
     seek.type = 'range'; seek.min = '0'; seek.max = '0'; seek.step = '0.1'; seek.value = '0'; bindAttribute(seek, 'aria-label', () => translate("player.playbackPosition"));
     const controls = node('div', 'sbp-controls');
     let clickTimer, hideTimer, feedbackTimer, lastTap = null, touchStart = null, lastTouch = -Infinity, seconds = readSeekSeconds(), destroyed = false;
+    const canStepFrames = kind === 'video' && Number.isSafeInteger(fileId) && fileId > 0;
+    let frameWindow = null, frameRequest = null;
+    const frameSteps = [];
     function showFeedback(text) { bindText(feedback, () => text); feedback.classList.add('is-visible'); clearTimeout(feedbackTimer); feedbackTimer = setTimeout(() => feedback.classList.remove('is-visible'), 900); }
     let immersive = false, keyboardFocus = false, pointerHeld = false;
     function hideControls() {
@@ -89,14 +110,55 @@ export function mountVideoPlayer(host, { src, kind = 'video', title = translate(
         wake(false);
     }
     function togglePlay() {
+        cancelFrameSteps();
         if (video.paused) { const pending = video.play(); pending?.catch(() => { if (!destroyed) { bindText(message, () => translate("player.couldNotStartPlaybackTryAgain")); message.hidden = false; } }); }
         else video.pause();
         wake();
     }
     function jump(delta) {
         if (!Number.isFinite(video.duration) || video.duration <= 0) { showFeedback(translate("player.startPlaybackBeforeSeeking")); return; }
+        cancelFrameSteps();
         video.currentTime = clamp(video.currentTime + delta, 0, video.duration);
         showFeedback((delta < 0 ? '↶ ' : '↷ ') + Math.abs(delta) + translate("editor.s")); sync(); wake();
+    }
+    function cancelFrameSteps() {
+        frameSteps.length = 0;
+        frameRequest?.abort();
+        frameRequest = null;
+    }
+    async function stepFrame(direction) {
+        if (!hasDuration()) { showFeedback(translate('player.startPlaybackBeforeSeeking')); return; }
+        if (!video.paused) video.pause();
+        frameSteps.push(direction);
+        if (frameRequest) return;
+        const request = frameRequest = new AbortController();
+        try {
+            while (frameSteps.length && !request.signal.aborted) {
+                const step = frameSteps.shift(), position = video.currentTime;
+                let target = adjacentFrameTime(frameWindow, position, step, video.duration);
+                if (target === undefined) {
+                    const response = await fetch('/api/files/' + fileId + '/frame-times?time=' + encodeURIComponent(position), { signal: request.signal });
+                    if (!response.ok) throw new Error('Frame times unavailable');
+                    const window = await response.json();
+                    if (request.signal.aborted) return;
+                    if (!Array.isArray(window?.times) || !window.times.length) throw new Error('Empty frame times');
+                    frameWindow = window;
+                    target = adjacentFrameTime(frameWindow, position, step, video.duration);
+                    if (target === undefined) throw new Error('Incomplete frame times');
+                }
+                if (target !== null) {
+                    video.currentTime = target;
+                    syncTime();
+                }
+            }
+        } catch {
+            if (!request.signal.aborted) showFeedback(translate('editor.frameLoadingFailed'));
+        } finally {
+            if (frameRequest === request) {
+                frameRequest = null;
+                frameSteps.length = 0;
+            }
+        }
     }
     const play = button(() => (translate("player.play")), '▶', togglePlay, controls);
     const mute = button(() => (translate("player.mute")), '♪', () => { video.muted = !video.muted; audioChanged(); }, controls);
@@ -287,7 +349,7 @@ export function mountVideoPlayer(host, { src, kind = 'video', title = translate(
         return () => { owned.forEach(remove => remove()); touchStart = null; lastTap = null; clearTimeout(clickTimer); };
     }
     if (!externalScreen) attachSurface(surface);
-    on(seek, 'input', () => { if (Number.isFinite(video.duration)) video.currentTime = clamp(Number(seek.value), 0, video.duration); sync(); });
+    on(seek, 'input', () => { cancelFrameSteps(); if (Number.isFinite(video.duration)) video.currentTime = clamp(Number(seek.value), 0, video.duration); sync(); });
     on(seek, 'pointermove', event => { const r = seek.getBoundingClientRect(); seek.title = formatTime(clamp((event.clientX - r.left) / Math.max(1, r.width), 0, 1) * Number(seek.max)); });
     for (const event of ['loadedmetadata', 'durationchange', 'ratechange', 'ended', 'emptied']) on(video, event, sync);
     on(video, 'timeupdate', () => { enforceRepeat(); syncTime(); scheduleRepeat(); });
@@ -296,9 +358,9 @@ export function mountVideoPlayer(host, { src, kind = 'video', title = translate(
     on(video, 'seeking', () => clearTimeout(repeatTimer));
     on(video, 'ratechange', scheduleRepeat);
     on(video, 'waiting', () => clearTimeout(repeatTimer));
-    on(video, 'emptied', () => { repeatMode = 'off'; repeatStart = repeatEnd = null; updateRepeat(); });
+    on(video, 'emptied', () => { cancelFrameSteps(); frameWindow = null; repeatMode = 'off'; repeatStart = repeatEnd = null; updateRepeat(); });
     on(video, 'volumechange', audioChanged);
-    on(video, 'play', () => { message.hidden = true; enforceRepeat(); sync(); scheduleRepeat(); wake(); }); on(video, 'pause', () => { clearTimeout(repeatTimer); sync(); wake(); });
+    on(video, 'play', () => { cancelFrameSteps(); message.hidden = true; enforceRepeat(); sync(); scheduleRepeat(); wake(); }); on(video, 'pause', () => { clearTimeout(repeatTimer); sync(); wake(); });
     on(video, 'waiting', () => { bindText(message, () => translate("gallery.loading")); message.hidden = false; }); on(video, 'playing', () => { message.hidden = true; scheduleRepeat(); });
     on(video, 'error', error); on(root, 'pointermove', () => wake(false)); on(root, 'focusin', () => wake());
     on(root, 'focusout', () => wake());
@@ -312,19 +374,22 @@ export function mountVideoPlayer(host, { src, kind = 'video', title = translate(
         wake(true);
         if (event.key === 'Escape' && !repeatPanel.hidden) { event.preventDefault(); event.stopPropagation(); hideRepeatPanel(); repeatButton.focus(); return; }
         if (event.key === 'Escape' && !settings.hidden) { event.preventDefault(); event.stopPropagation(); settings.hidden = true; settingsButton.setAttribute('aria-expanded', 'false'); settingsButton.focus(); return; }
-        if (event.target !== root && event.target !== video) return;
         const item = matchShortcut(event, 'player');
-        if (item) { event.preventDefault(); event.stopPropagation(); keyboardAction(item.id); }
+        if (event.target !== root && event.target !== video && (!isFrameShortcut(item?.id) || isTextInput(event.target))) return;
+        if (item && keyboardAction(item.id)) { event.preventDefault(); event.stopPropagation(); }
         else if (keyboardSeek && !event.ctrlKey && !event.altKey && !event.metaKey && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
             event.preventDefault(); event.stopPropagation(); jump(event.key === 'ArrowLeft' ? -seconds : seconds);
         }
     });
     function keyboardAction(id) {
+        if (isFrameShortcut(id) && !canStepFrames) return false;
         wake(true);
         if (id === 'player.play' || id === 'player.playAlternative') togglePlay();
         if (id === 'player.backward' || id === 'player.forward') jump(id === 'player.backward' ? -5 : 5);
+        if (isFrameShortcut(id)) void stepFrame(id === 'player.previousFrame' ? -1 : 1);
         if (id === 'player.mute') { video.muted = !video.muted; audioChanged(); }
         if (id === 'player.fullscreen') fullscreen.click();
+        return true;
     }
     overlay.append(seek, controls, repeatPanel); if (surface !== video) screen.append(surface); screen.append(video, feedback, message, overlay, settings); root.append(screen, jumps); host.append(root); sync(); wake();
     const stopLanguage = localizeWidget(root);
@@ -332,5 +397,5 @@ export function mountVideoPlayer(host, { src, kind = 'video', title = translate(
         getRepeatState: () => ({ mode: repeatMode, start: repeatStart, end: repeatEnd }),
         getPerformance: () => performanceStats.sample(),
         cancelGestures() { clearTimeout(clickTimer); lastTap = null; touchStart = null; },
-        destroy() { stopLanguage(); performanceStats.destroy(); destroyed = true; fullscreenController.destroy(); leaveExpanded(); clearTimeout(repeatTimer); clearTimeout(clickTimer); clearTimeout(hideTimer); clearTimeout(feedbackTimer); listeners.forEach(remove => remove()); if (doc.fullscreenElement === root) doc.exitFullscreen()?.catch(() => {}); video.pause(); video.removeAttribute('src'); video.load(); root.remove(); } };
+        destroy() { stopLanguage(); performanceStats.destroy(); destroyed = true; cancelFrameSteps(); fullscreenController.destroy(); leaveExpanded(); clearTimeout(repeatTimer); clearTimeout(clickTimer); clearTimeout(hideTimer); clearTimeout(feedbackTimer); listeners.forEach(remove => remove()); if (doc.fullscreenElement === root) doc.exitFullscreen()?.catch(() => {}); video.pause(); video.removeAttribute('src'); video.load(); root.remove(); } };
 }

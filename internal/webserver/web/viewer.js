@@ -2,6 +2,7 @@ import { translate, bindText, bindAttribute, localizeWidget } from './i18n.js';
 import { mountVideoPlayer } from './player.js';
 import { createFullscreenController } from './fullscreen.js';
 import { createViewerQueue } from './viewer-queue.js';
+import { createViewerImagePreload } from './viewer-image-preload.js';
 import { isTextInput, isComposing, matchShortcut, blockingDialog } from './shortcuts.js';
 import { mountViewerViewport } from './viewer-viewport.js';
 import { mountViewerPicker } from './viewer-picker.js';
@@ -43,16 +44,30 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
     const options = node('div', 'sbv-options'); footer.append(options);
     function option(label, key) {
         const wrap = node('label'), input = node('input'), text = node('span', '', label); input.type = 'checkbox';
-        input.onchange = () => { const r = resource(); if (!r) return; r[key] = input.checked; if (key === 'shuffle') r.queue?.setShuffle(input.checked); if (key === 'repeat') r.queue?.setRepeat(input.checked); controls(); };
+        input.onchange = () => {
+            const r = resource();
+            if (!r) return;
+            r[key] = input.checked;
+            if (key === 'shuffle') r.queue?.setShuffle(input.checked);
+            if (key === 'repeat') r.queue?.setRepeat(input.checked);
+            if (key !== 'auto') updateImagePreload();
+            controls();
+        };
         wrap.append(input, text); options.append(wrap); return input;
     }
     const auto = option(() => translate('viewer.autoNext'), 'auto'), shuffle = option(() => translate('viewer.shuffle'), 'shuffle'), repeat = option(() => translate('viewer.repeatAlbum'), 'repeat');
     dialog.append(header, stage, sharedHost, status, footer); doc.body.append(dialog); doc.body.style.overflow = 'hidden';
     let destroyed = false, panes = [], active, group = null, savedSeparate = null, picker = null, expanded = false;
+    const imagePreload = createViewerImagePreload({ getFile, contentURL, previewURL, thumbnailURL });
     const freshState = () => ({ zoom: 1, x: .5, y: .5 });
     const resource = () => group || active;
     const views = r => r === group ? panes : [r];
     const valid = (r, serial) => !destroyed && !r.dead && r.serial === serial;
+    function updateImagePreload() {
+        const r = resource();
+        const queue = r?.pendingSequence ? undefined : r?.queue;
+        imagePreload.setWindow(queue?.current, queue?.neighbors(5), !r?.loading && Boolean(r?.imageReady));
+    }
     function message(r, text) {
         r.message = typeof text === 'function' ? text : () => text;
         for (const pane of views(r)) bindText(pane.status, r.message);
@@ -67,6 +82,7 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
             item.root.setAttribute('aria-current', item === pane ? 'true' : 'false');
             item.viewport?.select(item === pane);
         }
+        updateImagePreload();
         controls();
     }
     function controls() {
@@ -152,11 +168,17 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
         if (!file || file.kind !== 'image' && file.kind !== 'video') return;
         let source = r.nativeMedia;
         if (file.kind === 'image') {
-            source = node('img'); source.alt = file.title || ''; source.draggable = false; source.src = contentURL(file);
+            source = node('img'); source.alt = file.title || ''; source.draggable = false;
         }
         let fallback = false;
         pane.viewport = mountViewerViewport(pane.body, { source, state: pane.state, sharedVideo: r === group, selected: pane === active,
             width: file.width, height: file.height, poster: thumbnailURL(file) || previewURL(file), onChange: controls,
+            preview: imagePreload.get(file.id)?.preview,
+            onLoad: () => {
+                if (!valid(r, own) || r.imageReady) return;
+                r.imageReady = true;
+                if (r === resource()) updateImagePreload();
+            },
             onError: () => {
                 if (!valid(r, own)) return;
                 if (file.kind === 'image') {
@@ -165,6 +187,7 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
                     else message(r, () => translate('viewer.cannotDisplayThisImageYouCanMoveToThe'));
                 }
             } });
+        if (file.kind === 'image') source.src = contentURL(file);
         if (file.kind === 'image' && !windowFullscreen && r.queue?.count > 1) {
             for (const [side, direction, label] of [['left', -1, 'viewer.previous'], ['right', 1, 'viewer.next']]) {
                 const edge = button(null, () => { if (expanded) navigate(direction); }, pane.body, 'sbv-image-edge sbv-image-edge-' + side);
@@ -177,14 +200,17 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
     async function show(r, autoplay = false, reset = true) {
         const own = ++r.serial; r.loading = true; r.autoplayRequested = autoplay; stop(r);
         if (reset) { r.playbackState = null; for (const pane of views(r)) Object.assign(pane.state, freshState()); }
-        r.file = null; message(r, () => translate('gallery.loading')); controls();
+        r.file = null; r.imageReady = false;
+        updateImagePreload();
+        message(r, () => translate('gallery.loading')); controls();
         if (!r.queue?.current) { r.loading = false; message(r, () => translate('viewer.noFilesInTheAlbum')); controls(); return; }
         try {
-            const file = await getFile(r.queue.current);
+            const id = r.queue.current;
+            const file = imagePreload.get(id)?.file ?? await getFile(id);
             if (!valid(r, own)) return;
             r.file = file; message(r, () => file.title || translate('gallery.file', { fileId: file.id }));
             if (file.kind === 'video' || file.kind === 'audio' && panes.length === 1 && !group) {
-                r.player = mountVideoPlayer(r === group ? sharedHost : r.playback, { src: contentURL(file), kind: file.kind,
+                r.player = mountVideoPlayer(r === group ? sharedHost : r.playback, { src: contentURL(file), fileId: file.id, kind: file.kind,
                     title: file.title || r.sequence?.title || translate('viewer.open'), poster: thumbnailURL(file) || previewURL(file),
                     keyboardSeek: false, externalScreen: file.kind === 'video', fullscreenAction: toggleExpanded,
                     repeatState: !reset ? r.playbackState?.repeat : undefined });
@@ -207,11 +233,12 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
             if (!valid(r, own)) return;
             message(r, () => error.message || translate('viewer.couldNotLoadTheFile'));
             for (const pane of views(r)) button(() => translate('common.retry'), () => { focusPane(pane); void show(r, autoplay, reset); }, pane.body);
-        } finally { if (valid(r, own)) { r.loading = false; controls(); } }
+        } finally { if (valid(r, own)) { r.loading = false; if (r.imageReady) updateImagePreload(); controls(); } }
     }
     async function loadSequence(r, albumId, startId, autoplay = false) {
         const own = ++r.serial; r.loading = true; stop(r); r.file = null;
         r.pendingSequence = { albumId, startId, autoplay };
+        updateImagePreload();
         message(r, () => translate('gallery.loading')); controls();
         try {
             const sequence = await getSequence(albumId);
@@ -350,15 +377,16 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
         }
         const mediaKey = matchShortcut(event, 'player');
         if (!mediaKey || mediaKey.id === 'player.play' && event.target.closest?.('button')) return;
-        const r = resource(); if (mediaKey.id !== 'player.fullscreen' && !r?.player) return;
+        if (mediaKey.id === 'player.fullscreen') toggleExpanded();
+        else if (!resource()?.player?.keyboardAction(mediaKey.id)) return;
         event.preventDefault(); event.stopImmediatePropagation();
-        if (mediaKey.id === 'player.fullscreen') toggleExpanded(); else r.player.keyboardAction(mediaKey.id);
     };
     doc.addEventListener('keydown', keydown, true); dialog.addEventListener('cancel', cancel); dialog.addEventListener('pointermove', pointermove);
     dialog.addEventListener('wheel', wheel, { passive: false });
     const stopLanguage = localizeWidget(dialog);
     function destroy() {
         if (destroyed) return; destroyed = true; picker?.destroy(); stopLanguage();
+        imagePreload.destroy();
         if (group) { group.dead = true; group.serial++; stop(group); }
         for (const pane of panes) disposePane(pane);
         doc.removeEventListener('keydown', keydown, true); dialog.removeEventListener('cancel', cancel); dialog.removeEventListener('pointermove', pointermove); dialog.removeEventListener('close', closed);

@@ -173,7 +173,7 @@ async function loadFiles() {
             if (kind) {
                 const player = document.createElement(kind === 'video' ? 'div' : kind === 'image' ? 'img' : kind);
                 if (kind === 'video') {
-                    videoPlayers.push(mountVideoPlayer(player, { src: fileURL(file.id, 'content'), title: file.title || detail.title, poster: fileURL(file.id, 'thumbnail') }));
+                    videoPlayers.push(mountVideoPlayer(player, { src: fileURL(file.id, 'content'), fileId: file.id, title: file.title || detail.title, poster: fileURL(file.id, 'thumbnail') }));
                 } else {
                     if (kind === 'image') {
                         player.alt = file.title || detail.title;

@@ -401,7 +401,7 @@ export function MediaDetailPane({
                                     {onAddFiles && <ActionButton icon={<ListPlus />} label={translate("gallery.album.add")} disabled={disabled || hasDraft} onClick={() => onAddFiles([file.id])} />}
                                     {onGatherFiles && <ActionButton icon={<FolderInput />} label={translate("gallery.collectInOneFolder")} disabled={disabled} onClick={() => onGatherFiles([file.id])} />}
                                 </div>
-                                {(file.kind === 'video' || file.kind === 'audio') && <MediaPlayer windowFullscreen={getApi().windowFullscreen} key={`${file.id}:${data.revision}`} path={file.filepath} kind={file.kind} title={file.title ?? file.fileKey} poster={file.thumbnailPath} />}
+                                {(file.kind === 'video' || file.kind === 'audio') && <MediaPlayer windowFullscreen={getApi().windowFullscreen} key={`${file.id}:${data.revision}`} path={file.filepath} fileId={file.id} kind={file.kind} title={file.title ?? file.fileKey} poster={file.thumbnailPath} />}
                                 {file.kind !== 'video' && file.kind !== 'audio' && <MediaPreview
                                     path={file.kind === 'image' ? file.filepath : file.previewPath ?? file.thumbnailPath}
                                     fallbackPath={file.kind === 'image' ? file.previewPath ?? file.thumbnailPath : null}

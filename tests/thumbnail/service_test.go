@@ -1,6 +1,7 @@
 package thumbnail_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,6 +26,7 @@ import (
 	"github.com/Dev-Wonjoon/Asterodia/internal/database"
 	"github.com/Dev-Wonjoon/Asterodia/internal/desktop"
 	"github.com/Dev-Wonjoon/Asterodia/internal/engine"
+	"github.com/Dev-Wonjoon/Asterodia/internal/media"
 	"github.com/Dev-Wonjoon/Asterodia/internal/thumbnail"
 )
 
@@ -288,6 +291,10 @@ func TestMain(m *testing.M) {
 	if os.Getenv("ASTERODIA_EMPTY_THUMBNAIL_ENGINE") == "1" {
 		os.Exit(0)
 	}
+	if os.Getenv("ASTERODIA_FAIL_THUMBNAIL_IMAGE") == "1" {
+		fmt.Fprintln(os.Stderr, "magick: cache resources exhausted")
+		os.Exit(1)
+	}
 	os.Exit(m.Run())
 }
 
@@ -333,6 +340,151 @@ func TestShutdownStopsGenerationAndRestartResumesPendingTask(t *testing.T) {
 	f.service = restarted
 	wait(t, f, req, "registered")
 	thumbnailPath(t, f, req)
+}
+
+func TestTwoThumbnailWorkersClaimDistinctJobsAndStop(t *testing.T) {
+	t.Setenv("ASTERODIA_THUMBNAIL_WORKERS", "2")
+	executable, err := os.Executable()
+	must(t, err)
+	f := newFixture(t, executable)
+	t.Setenv("ASTERODIA_HOLD_THUMBNAIL_ENGINE", filepath.Join(f.root, "engine-started.txt"))
+	for index := range 3 {
+		path := filepath.Join(f.root, fmt.Sprintf("video-%d.mp4", index))
+		must(t, os.WriteFile(path, []byte("test input"), 0600))
+		req := seed(t, f.db, path, "video", nil)
+		f.service.ScheduleMedia(req.MediaID)
+	}
+	must(t, f.service.Start(t.Context()))
+	deadline := time.Now().Add(5 * time.Second)
+	for queryCount(t, f.db, "SELECT count(*) FROM maintenance_task WHERE state='running'") < 2 {
+		if time.Now().After(deadline) {
+			t.Fatal("두 작업이 동시에 시작되지 않았습니다")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if queued := queryCount(t, f.db, "SELECT count(*) FROM maintenance_task WHERE state='pending'"); queued != 1 {
+		t.Fatalf("남은 대기 작업: %d", queued)
+	}
+	f.service.Close()
+	if resumed := queryCount(t, f.db, "SELECT count(*) FROM maintenance_task WHERE state='pending' AND try_count=1"); resumed != 2 {
+		t.Fatalf("각각 한 번씩 실행된 뒤 대기로 돌아온 작업: %d", resumed)
+	}
+}
+
+func TestThumbnailWorkerComparison(t *testing.T) {
+	if os.Getenv("ASTERODIA_TEST_THUMBNAIL_WORKERS") != "1" {
+		t.Skip("워커 성능 비교를 명시적으로 실행할 때만 사용합니다")
+	}
+	ffmpeg, magick := os.Getenv("ASTERODIA_TEST_FFMPEG_EXE"), os.Getenv("ASTERODIA_TEST_IMAGE_EXE")
+	if !filepath.IsAbs(ffmpeg) || !filepath.IsAbs(magick) {
+		t.Fatal("실제 FFmpeg와 ImageMagick 절대 경로가 필요합니다")
+	}
+	inputs := newFixture(t, ffmpeg)
+	jpg := filepath.Join(inputs.root, "large.jpg")
+	webp := filepath.Join(inputs.root, "photo.webp")
+	video := filepath.Join(inputs.root, "video.mp4")
+	picture := image.NewGray(image.Rect(0, 0, 6000, 4000))
+	for y := 0; y < picture.Rect.Dy(); y++ {
+		for x := 0; x < picture.Rect.Dx(); x++ {
+			picture.Pix[y*picture.Stride+x] = byte(x/7 + y/11 + (x*y)%19)
+		}
+	}
+	output, err := os.Create(jpg)
+	must(t, err)
+	must(t, jpeg.Encode(output, picture, &jpeg.Options{Quality: 90}))
+	must(t, output.Close())
+	for _, fixture := range []struct{ input, path string }{
+		{"color=c=blue:s=1920x1080:d=0.1", webp}, {"testsrc2=s=1920x1080:d=0.2", video},
+	} {
+		result, err := new(engine.ProcessRunner).Run(t.Context(), engine.ProcessRequest{
+			Executable: ffmpeg, Directory: inputs.root, Timeout: 30 * time.Second,
+			Arguments: []string{"-nostdin", "-v", "error", "-f", "lavfi", "-i", fixture.input, "-frames:v", "1", fixture.path},
+		})
+		if err != nil {
+			t.Fatalf("성능 비교 입력 생성: %v %s", err, result.Stderr)
+		}
+	}
+
+	const jobs = 24
+	type completion struct {
+		id int64
+		at time.Time
+	}
+	for trial, workers := range []int{1, 2, 2, 1} {
+		t.Run(fmt.Sprintf("trial_%d_workers_%d", trial+1, workers), func(t *testing.T) {
+			t.Setenv("ASTERODIA_THUMBNAIL_WORKERS", fmt.Sprint(workers))
+			f := newFixture(t, ffmpeg)
+			f.service.Close()
+			done := make(chan completion, jobs)
+			f.service = thumbnail.NewService(f.db, filepath.Join(f.root, "cache"), ffmpeg, func(id int64) {
+				done <- completion{id, time.Now()}
+			})
+			f.service.ConfigureImages(engine.LocalInspector{ImageMagick: magick, Cache: f.root})
+			gallery := media.NewService(f.db)
+			var foreground thumbnail.Request
+			for index := range jobs {
+				path, kind := jpg, "image"
+				switch index % 8 {
+				case 2:
+					path = webp
+				case 5:
+					path, kind = video, "video"
+				}
+				foreground = seed(t, f.db, path, kind, nil)
+				f.service.ScheduleMedia(foreground.MediaID)
+			}
+			list := media.ListRequest{Gallery: true, Limit: jobs}
+			ok(t, gallery.List(t.Context(), list))
+			started := time.Now()
+			must(t, f.service.Start(t.Context()))
+			request := httptest.NewRequest(http.MethodPost, thumbnail.PriorityPath, bytes.NewBufferString(fmt.Sprintf(`{"fileIds":[%d]}`, foreground.FileID)))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			requestedAt := time.Now()
+			f.service.PriorityHandler().ServeHTTP(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatal(response.Code, response.Body.String())
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			probe := time.NewTicker(25 * time.Millisecond)
+			defer probe.Stop()
+			finished := make(map[int64]bool)
+			var foregroundWait, elapsed time.Duration
+			var galleryLatency []time.Duration
+			for len(finished) < jobs {
+				select {
+				case <-ctx.Done():
+					t.Fatalf("완료 알림을 받은 작업: %d/%d", len(finished), jobs)
+				case item := <-done:
+					if finished[item.id] {
+						t.Fatalf("중복 완료 알림: %d", item.id)
+					}
+					finished[item.id] = true
+					elapsed = max(elapsed, item.at.Sub(started))
+					if item.id == foreground.MediaID {
+						foregroundWait = item.at.Sub(requestedAt)
+					}
+				case <-probe.C:
+					probeStarted := time.Now()
+					ok(t, gallery.List(ctx, list))
+					galleryLatency = append(galleryLatency, time.Since(probeStarted))
+				}
+			}
+			if count := queryCount(t, f.db, "SELECT count(*) FROM maintenance_task WHERE state='completed' AND try_count=1"); count != jobs {
+				t.Fatalf("한 번에 완료된 작업: %d/%d", count, jobs)
+			}
+			slices.Sort(galleryLatency)
+			if len(galleryLatency) == 0 {
+				t.Fatal("갤러리 읽기 시간을 표본으로 수집하지 못했습니다")
+			}
+			p95 := galleryLatency[(len(galleryLatency)*95+99)/100-1]
+			t.Logf("workers=%d jobs=%d batch=%v per_min=%.0f visible=%v gallery_p95=%v samples=%d",
+				workers, jobs, elapsed.Round(time.Millisecond), float64(jobs)*60/elapsed.Seconds(),
+				foregroundWait.Round(time.Millisecond), p95.Round(time.Microsecond), len(galleryLatency))
+		})
+	}
 }
 
 type fixture struct {
@@ -432,6 +584,139 @@ func thumbnailPath(t *testing.T, f *fixture, req thumbnail.Request) string {
 		t.Fatal(config)
 	}
 	return path
+}
+
+func TestPriorityPromotesPendingRequestsAndReservesAnOldestTurn(t *testing.T) {
+	t.Setenv("ASTERODIA_THUMBNAIL_WORKERS", "1")
+	f := newFixture(t, "")
+	f.service.Close()
+	completed := make(chan int64, 12)
+	f.service = thumbnail.NewService(f.db, filepath.Join(f.root, "cache"), "", func(id int64) { completed <- id })
+	t.Cleanup(f.service.Close)
+	makeFile := func(index int) thumbnail.Request {
+		path := filepath.Join(f.root, fmt.Sprintf("priority-%d.png", index))
+		writeImage(t, path)
+		return seed(t, f.db, path, "image", nil)
+	}
+	legacy := func(index int, state string) thumbnail.Request {
+		req := makeFile(index)
+		payload, err := json.Marshal(req)
+		must(t, err)
+		execSQL(t, f.db, "INSERT INTO maintenance_task(id,kind,state,owner_kind,payload_json,created_at,updated_at) VALUES(?,'preview_generation',?,'system',?,?,?)",
+			fmt.Sprintf("legacy-%d", index), state, string(payload), index, index)
+		return req
+	}
+	older := legacy(1, "pending")
+	other := legacy(2, "pending")
+	visible := legacy(3, "pending")
+	retried := []thumbnail.Request{legacy(4, "pending"), legacy(5, "pending"), legacy(6, "pending"), legacy(7, "pending")}
+	recent := makeFile(8)
+	f.service.ScheduleMedia(recent.MediaID)
+	failed := legacy(9, "failed")
+	cover := makeFile(10)
+
+	for _, req := range retried {
+		ok(t, f.service.Retry(t.Context(), req))
+	}
+	for range 2 {
+		body := fmt.Sprintf(`{"fileIds":[%d,%d],"mediaIds":[%d]}`, visible.FileID, failed.FileID, cover.MediaID)
+		request := httptest.NewRequest(http.MethodPost, thumbnail.PriorityPath, bytes.NewBufferString(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		f.service.PriorityHandler().ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatal(response.Code, response.Body.String())
+		}
+		var state struct{ Pending []int64 }
+		must(t, json.Unmarshal(response.Body.Bytes(), &state))
+		pending := make(map[int64]bool)
+		for _, id := range state.Pending {
+			pending[id] = true
+		}
+		if len(state.Pending) != 2 || !pending[visible.FileID] || !pending[cover.FileID] {
+			t.Fatal(state.Pending)
+		}
+	}
+	if count := queryCount(t, f.db, "SELECT count(*) FROM maintenance_task"); count != 10 {
+		t.Fatalf("priority requests duplicated tasks: %d", count)
+	}
+	must(t, f.service.Start(t.Context()))
+	want := []thumbnail.Request{retried[0], retried[1], retried[2], older, retried[3], visible, cover, other, recent}
+	for _, req := range want {
+		select {
+		case id := <-completed:
+			if id != req.MediaID {
+				t.Fatalf("processed album %d, want %d", id, req.MediaID)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for album %d", req.MediaID)
+		}
+	}
+	request := httptest.NewRequest(http.MethodPost, thumbnail.PriorityPath, bytes.NewBufferString(fmt.Sprintf(`{"mediaIds":[%d]}`, cover.MediaID)))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	f.service.PriorityHandler().ServeHTTP(response, request)
+	var state struct {
+		Ready  []int64
+		Covers []struct{ MediaID, FileID int64 }
+	}
+	must(t, json.Unmarshal(response.Body.Bytes(), &state))
+	if response.Code != http.StatusOK || len(state.Ready) != 1 || state.Ready[0] != cover.FileID ||
+		len(state.Covers) != 1 || state.Covers[0].MediaID != cover.MediaID || state.Covers[0].FileID != cover.FileID {
+		t.Fatal(response.Code, state)
+	}
+}
+
+func TestWebPPreviewRetriesWithFFmpegAfterImageMagickFails(t *testing.T) {
+	ffmpeg := os.Getenv("ASTERODIA_TEST_FFMPEG_EXE")
+	if !filepath.IsAbs(ffmpeg) {
+		t.Fatal("실제 FFmpeg 절대 경로가 필요합니다")
+	}
+	f := newFixture(t, ffmpeg)
+	executable, err := os.Executable()
+	must(t, err)
+	t.Setenv("ASTERODIA_FAIL_THUMBNAIL_IMAGE", "1")
+	f.service.ConfigureImages(engine.LocalInspector{ImageMagick: executable, Cache: f.root})
+	path := filepath.Join(f.root, "fallback.webp")
+	result, err := new(engine.ProcessRunner).Run(t.Context(), engine.ProcessRequest{
+		Executable: ffmpeg, Directory: f.root, Timeout: 30 * time.Second,
+		Arguments: []string{"-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=640x360", "-frames:v", "1", path},
+	})
+	if err != nil {
+		t.Fatalf("WebP 테스트 파일 생성: %v %s", err, result.Stderr)
+	}
+	req := seed(t, f.db, path, "image", nil)
+	must(t, f.service.Start(t.Context()))
+	wait(t, f, req, "registered")
+	thumbnailPath(t, f, req)
+}
+
+func TestLargeJPEGPreviewKeepsSizeAndExifRotation(t *testing.T) {
+	magick := os.Getenv("ASTERODIA_TEST_IMAGE_EXE")
+	if !filepath.IsAbs(magick) {
+		t.Skip("ImageMagick path is unavailable")
+	}
+	f := newFixture(t, "")
+	f.service.ConfigureImages(engine.LocalInspector{ImageMagick: magick, Cache: f.root})
+	path := filepath.Join(f.root, "rotated.jpg")
+	var original bytes.Buffer
+	must(t, jpeg.Encode(&original, image.NewGray(image.Rect(0, 0, 1600, 1000)), nil))
+	// EXIF orientation 6 rotates the landscape source 90 degrees clockwise.
+	exif := []byte{0xff, 0xe1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'I', 'I', 42, 0, 8, 0, 0, 0,
+		1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0}
+	jpegBytes := original.Bytes()
+	must(t, os.WriteFile(path, bytes.Join([][]byte{jpegBytes[:2], exif, jpegBytes[2:]}, nil), 0600))
+	req := seed(t, f.db, path, "image", nil)
+	must(t, f.service.Start(t.Context()))
+	wait(t, f, req, "registered")
+	file, err := os.Open(thumbnailPath(t, f, req))
+	must(t, err)
+	defer file.Close()
+	config, err := jpeg.DecodeConfig(file)
+	must(t, err)
+	if config.Width != 300 || config.Height != 480 {
+		t.Fatalf("rotated preview size is %d×%d, want 300×480", config.Width, config.Height)
+	}
 }
 
 func TestStartupBackfillsLegacyImagesAndDanglingThumbnail(t *testing.T) {

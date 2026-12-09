@@ -47,6 +47,8 @@ export const shortcuts = [
     define('player.playAlternative', 'player', "common.playPause", 'K'),
     define('player.backward', 'player', "common.back5Seconds", 'J', true),
     define('player.forward', 'player', "common.forward5Seconds", 'L', true),
+    define('player.previousFrame', 'player', "editor.previousFrame", ',', true),
+    define('player.nextFrame', 'player', "editor.nextFrame", '.', true),
     define('player.mute', 'player', "player.mute", 'M'),
     define('player.fullscreen', 'player', "player.fullscreen", 'F'),
     define('editor.previous', 'editor', "editor.previousFrame", 'ArrowLeft', true),
@@ -87,6 +89,7 @@ export function eventChord(event) {
     if (/^Key[A-Z]$/.test(event.code)) key = event.code.slice(3);
     else if (/^Digit[0-9]$/.test(event.code)) key = event.code.slice(5);
     else if (event.code === 'Comma') key = ',';
+    else if (event.code === 'Period') key = '.';
     // US/Korean main keyboard and numeric keypad use different chords for +.
     if ((event.ctrlKey || event.metaKey) && !event.altKey && (['+', '='].includes(key) || event.code === 'NumpadAdd')) return 'Ctrl++';
     if ((event.ctrlKey || event.metaKey) && !event.altKey && event.code === 'NumpadSubtract') return 'Ctrl+-';

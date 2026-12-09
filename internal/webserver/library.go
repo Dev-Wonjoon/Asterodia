@@ -63,7 +63,13 @@ func (s *Service) fileInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	file := result.Data.(media.Object)
-	respond(w, r, publicFile(file))
+	original, _ := file["filepath"].(string)
+	preview, _ := file["previewPath"].(string)
+	thumbnail, _ := file["thumbnailPath"].(string)
+	public := publicFile(file)
+	public["hasPreview"] = preview != "" && preview != original
+	public["hasThumbnail"] = thumbnail != "" && thumbnail != original
+	respond(w, r, public)
 }
 
 func apiError(w http.ResponseWriter, r *http.Request, result api.Result) bool {

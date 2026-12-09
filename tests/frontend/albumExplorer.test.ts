@@ -71,6 +71,31 @@ it('navigates nested albums and restores the previous selection, focus and scrol
     await clickButton('상위로'); expect(api.media.exploreAlbum.mock.lastCall![0].mediaId).toBe(1)
     await clickButton('갤러리'); expect(onClose).toHaveBeenCalledOnce()
 })
+it('uses the two mouse side buttons for explorer history and cancels browser history navigation', async () => {
+    await render()
+    async function release(button: number) {
+        const event = new MouseEvent('mouseup', { button, bubbles: true, cancelable: true })
+        await act(async () => document.querySelector('[data-explorer-scroll]')!.dispatchEvent(event))
+        return event.defaultPrevented
+    }
+
+    expect(await release(1)).toBe(false)
+    expect(await release(4)).toBe(true)
+    expect(api.media.exploreAlbum).toHaveBeenCalledTimes(1)
+    await open('album:2')
+    await open('file:20')
+    expect(await release(3)).toBe(true)
+    expect(api.media.exploreAlbum.mock.lastCall![0].mediaId).toBe(2)
+    await clickButton('감상 닫기')
+
+    expect(await release(3)).toBe(true)
+    expect(api.media.exploreAlbum.mock.lastCall![0].mediaId).toBe(1)
+    expect(await release(4)).toBe(true)
+    expect(api.media.exploreAlbum.mock.lastCall![0].mediaId).toBe(2)
+    expect(await release(3)).toBe(true)
+    expect(await release(3)).toBe(true)
+    expect(onClose).toHaveBeenCalledOnce()
+})
 it('inherits the gallery filter and carries the active search through nested albums and history', async () => {
     const initialFilter = { keyword: '사과', tags: ['과일'], tagMode: 'or' as const, platforms: ['YouTube'], authors: ['작가'] }
     await mount(h(AlbumExplorer, { mediaId: 1, initialFilter, onClose, onChanged }))

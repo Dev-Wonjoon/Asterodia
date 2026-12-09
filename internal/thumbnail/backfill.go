@@ -74,7 +74,7 @@ func (s *Service) backfillBatch(ctx context.Context, after int64) (int64, bool, 
 	for _, item := range batch {
 		after = item.request.FileID
 		if thumbnailKind(item.kind, item.path) != "" && !thumbnailExists(item.thumbnail) {
-			if err = s.schedule(ctx, item.request); err != nil {
+			if err = s.schedule(ctx, item.request, backgroundPriority); err != nil {
 				return after, false, err
 			}
 		}

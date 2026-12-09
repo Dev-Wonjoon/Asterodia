@@ -47,7 +47,7 @@ function watchVideo(video, paint) {
     return () => { watch.callbacks.delete(paint); if (!watch.callbacks.size) watch.dispose(); };
 }
 
-export function mountViewerViewport(host, { source, state, sharedVideo = false, selected = true, poster, width, height, onChange = () => {}, onError = () => {} }) {
+export function mountViewerViewport(host, { source, state, sharedVideo = false, selected = true, poster, preview, width, height, onChange = () => {}, onError = () => {}, onLoad = () => {} }) {
     const doc = host.ownerDocument, video = source.tagName === 'VIDEO';
     const nativeVideo = video && !sharedVideo;
     const surface = video && sharedVideo ? doc.createElement('canvas') : source;
@@ -57,6 +57,14 @@ export function mountViewerViewport(host, { source, state, sharedVideo = false, 
     if (anchor) source.before(anchor);
     surface.classList.add(nativeVideo ? 'sbv-native-video' : video ? 'sbv-canvas' : 'sbv-image');
     if (video && !nativeVideo) { surface.setAttribute('role', 'img'); bindAttribute(surface, 'aria-label', () => source.getAttribute('aria-label') || translate('media.videoTitle')); }
+    const placeholder = !video && preview ? doc.createElement('img') : null;
+    let showingPreview = Boolean(placeholder);
+    if (placeholder) {
+        placeholder.className = 'sbv-image'; placeholder.alt = ''; placeholder.dataset.viewerPreview = '';
+        placeholder.draggable = false; placeholder.style.pointerEvents = 'none';
+        surface.style.opacity = '0';
+        host.append(placeholder);
+    }
     const map = doc.createElement('div'); map.className = 'sbv-minimap';
     const miniature = video ? doc.createElement('canvas') : doc.createElement('img');
     miniature.setAttribute('aria-hidden', 'true'); if (!video) miniature.alt = '';
@@ -108,15 +116,19 @@ export function mountViewerViewport(host, { source, state, sharedVideo = false, 
             mapTimer = setTimeout(() => { mapTimer = null; paint(); syncFrames(); }, mapInterval);
         }
     }
+    function imageStyle(style) {
+        Object.assign(surface.style, style);
+        if (showingPreview) Object.assign(placeholder.style, style);
+    }
     function render() {
         if (destroyed) return;
         // Let CSS fit images immediately when the pane changes size (rotation,
         // mobile browser chrome, or wrapped controls), even before resize callbacks.
         const fitImage = !video && state.zoom === 1;
-        if (fitImage) Object.assign(surface.style, { width: '100%', height: '100%', left: '0px', top: '0px' });
+        if (fitImage) imageStyle({ width: '100%', height: '100%', left: '0px', top: '0px' });
         const w = viewportWidth = host.clientWidth, h = viewportHeight = host.clientHeight;
-        const mw = (video ? source.videoWidth : source.naturalWidth) || width || posterImage?.naturalWidth;
-        const mh = (video ? source.videoHeight : source.naturalHeight) || height || posterImage?.naturalHeight;
+        const mw = (video ? source.videoWidth : source.naturalWidth) || width || (showingPreview ? placeholder.naturalWidth : posterImage?.naturalWidth);
+        const mh = (video ? source.videoHeight : source.naturalHeight) || height || (showingPreview ? placeholder.naturalHeight : posterImage?.naturalHeight);
         geometry = viewportGeometry(w, h, mw, mh, state);
         renderer?.update(geometry, w, h);
         map.hidden = !active || state.zoom <= 1 || !geometry;
@@ -126,8 +138,9 @@ export function mountViewerViewport(host, { source, state, sharedVideo = false, 
             Object.assign(surface.style, { width: g.width + 'px', height: g.height + 'px',
                 left: '0px', top: '0px', transform: `translate(${g.left}px, ${g.top}px)` });
         } else if (!video) {
-            if (!fitImage) Object.assign(surface.style, { width: g.width + 'px', height: g.height + 'px', left: g.left + 'px', top: g.top + 'px' });
-            if (miniature.getAttribute('src') !== source.getAttribute('src')) miniature.src = source.src;
+            if (!fitImage) imageStyle({ width: g.width + 'px', height: g.height + 'px', left: g.left + 'px', top: g.top + 'px' });
+            const imageURL = (showingPreview ? placeholder : source).getAttribute('src');
+            if (!map.hidden && imageURL && miniature.getAttribute('src') !== imageURL) miniature.src = imageURL;
         }
         if (!map.hidden) {
             const fit = Math.min(160 / mw, 110 / mh, Math.max(1, w * .3) / mw);
@@ -137,7 +150,15 @@ export function mountViewerViewport(host, { source, state, sharedVideo = false, 
         }
         paint(true); syncFrames();
     }
-    const loaded = () => render();
+    const loaded = () => {
+        if (showingPreview) {
+            showingPreview = false;
+            placeholder.onload = null; placeholder.removeAttribute('src'); placeholder.remove();
+            surface.style.removeProperty('opacity');
+        }
+        render();
+        if (!video) onLoad();
+    };
     source.addEventListener('load', loaded); source.addEventListener('error', onError);
     const dimensions = ['loadedmetadata', 'resize', 'emptied'];
     const playback = ['loadeddata', 'seeked', 'play', 'playing', 'pause', 'ended'];
@@ -174,6 +195,7 @@ export function mountViewerViewport(host, { source, state, sharedVideo = false, 
     };
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(render) : null;
     observer?.observe(host); globalThis.addEventListener?.('resize', render);
+    if (placeholder) { placeholder.onload = render; placeholder.src = preview; }
     render();
     return { surface, render, select(value) { if (active !== value) { active = value; render(); } },
         getPerformance: () => renderer?.getPerformance() || { backend: nativeVideo ? 'native' : video ? 'canvas2d' : 'image' },
@@ -191,6 +213,8 @@ export function mountViewerViewport(host, { source, state, sharedVideo = false, 
                 if (nativeVideo) for (const event of playback) source.removeEventListener(event, playbackChanged);
             }
             if (posterImage) { posterImage.onload = null; posterImage.removeAttribute('src'); }
+            if (placeholder) { placeholder.onload = null; placeholder.removeAttribute('src'); placeholder.remove(); }
+            if (!video) source.removeAttribute('src');
             rect.onpointerdown = rect.onpointermove = rect.onpointerup = rect.onpointercancel = rect.onlostpointercapture = rect.onkeydown = null;
             if (nativeVideo) {
                 surface.classList.remove('sbv-native-video');

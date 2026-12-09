@@ -14,6 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Dev-Wonjoon/Asterodia/internal/media"
+	"github.com/Dev-Wonjoon/Asterodia/internal/thumbnail"
 )
 
 //go:embed web/*
@@ -80,13 +83,13 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(ctx)
 	}
 
-	editPost := r.Method == http.MethodPost && (r.URL.Path == "/api/albums" || r.URL.Path == "/api/content-filters" || strings.HasPrefix(r.URL.Path, "/api/edit/") || strings.HasPrefix(r.URL.Path, "/api/download/"))
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && !editPost {
+	allowedPost := r.Method == http.MethodPost && (r.URL.Path == thumbnail.PriorityPath || r.URL.Path == "/api/albums" || r.URL.Path == "/api/content-filters" || strings.HasPrefix(r.URL.Path, "/api/edit/") || strings.HasPrefix(r.URL.Path, "/api/download/"))
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !allowedPost {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "읽기 전용 서버입니다", 405)
 		return
 	}
-	if r.ContentLength > 0 && !editPost {
+	if r.ContentLength > 0 && !allowedPost {
 		http.Error(w, "요청 본문은 지원하지 않습니다", 400)
 		return
 	}
@@ -103,6 +106,20 @@ func (s *Service) routes() http.Handler {
 	mux.HandleFunc("GET /api/library/{id}", s.detail)
 	mux.HandleFunc("GET /api/library/{id}/sequence", s.sequence)
 	mux.HandleFunc("GET /api/files/{id}/info", s.fileInfo)
+	mux.HandleFunc("POST "+thumbnail.PriorityPath, func(w http.ResponseWriter, r *http.Request) {
+		if s.thumbnailPriority == nil {
+			http.NotFound(w, r)
+			return
+		}
+		s.thumbnailPriority.ServeHTTP(w, r)
+	})
+	mux.HandleFunc(media.VideoFrameTimesRoute, func(w http.ResponseWriter, r *http.Request) {
+		if s.videoFrames == nil {
+			http.NotFound(w, r)
+			return
+		}
+		s.videoFrames.ServeHTTP(w, r)
+	})
 	mux.HandleFunc("GET /api/files/{id}/{variant}", s.content)
 	mux.HandleFunc("GET /licenses", s.licenseNotices)
 	mux.HandleFunc("GET /licenses.txt", s.licenseText)
@@ -128,7 +145,7 @@ func (s *Service) routes() http.Handler {
 	for _, path := range []string{"/langs/ko.json", "/langs/en.json", "/shortcuts.js", "/output-controls.js"} {
 		mux.Handle("GET "+path, http.FileServerFS(web))
 	}
-	for _, path := range []string{"/viewer-viewport.js", "/viewer-picker.js", "/viewer-video-renderer.js", "/player-performance.js"} {
+	for _, path := range []string{"/viewer-viewport.js", "/viewer-picker.js", "/viewer-video-renderer.js", "/viewer-image-preload.js", "/player-performance.js"} {
 		mux.Handle("GET "+path, http.FileServerFS(web))
 	}
 	return mux

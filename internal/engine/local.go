@@ -65,7 +65,7 @@ func imageCoder(path string) string {
 func imageArguments(work string) []string {
 	return []string{"-regard-warnings", "-limit", "memory", "256MiB", "-limit", "map", "0", "-limit", "disk", "256MiB", "-limit", "thread", "2", "-limit", "time", "30", "-limit", "width", "20000", "-limit", "height", "20000", "-limit", "area", "40MP", "-define", "registry:temporary-path=" + work}
 }
-func (i LocalInspector) image(ctx context.Context, path string, extra []string) (string, error) {
+func (i LocalInspector) image(ctx context.Context, path string, decode, extra []string) (string, error) {
 	if !filepath.IsAbs(i.ImageMagick) || !filepath.IsAbs(i.Cache) {
 		return "", fmt.Errorf("설정에서 ImageMagick을 설치하세요")
 	}
@@ -83,10 +83,12 @@ func (i LocalInspector) image(ctx context.Context, path string, extra []string) 
 		return "", err
 	}
 	defer f.Close()
-	args := append(imageArguments(work), imageCoder(path)+":-[0]")
+	args := imageArguments(work)
 	if i.InspectionThreads > 0 {
-		args = append(imageArguments(work), "-limit", "thread", strconv.Itoa(i.InspectionThreads), imageCoder(path)+":-[0]")
+		args = append(args, "-limit", "thread", strconv.Itoa(i.InspectionThreads))
 	}
+	args = append(args, decode...)
+	args = append(args, imageCoder(path)+":-[0]")
 	args = append(args, extra...)
 	result, err := new(ProcessRunner).Run(ctx, ProcessRequest{Executable: i.ImageMagick, Directory: work, Timeout: 45 * time.Second, Arguments: args, Input: f})
 	if err != nil {
@@ -97,7 +99,7 @@ func (i LocalInspector) image(ctx context.Context, path string, extra []string) 
 func (i LocalInspector) Inspect(ctx context.Context, path, kind string) (LocalMetadata, error) {
 	metadata := LocalMetadata{Kind: kind}
 	if kind == "image" {
-		out, err := i.image(ctx, path, []string{"-format", "%m %w %h", "info:"})
+		out, err := i.image(ctx, path, nil, []string{"-format", "%m %w %h", "info:"})
 		if err != nil {
 			return metadata, err
 		}
@@ -215,6 +217,10 @@ func (i LocalInspector) Inspect(ctx context.Context, path, kind string) (LocalMe
 	return metadata, nil
 }
 func (i LocalInspector) ImagePreview(ctx context.Context, path, destination string) error {
-	_, err := i.image(ctx, path, []string{"-auto-orient", "-thumbnail", "480x480>", "-background", "white", "-alpha", "remove", "-alpha", "off", "-colorspace", "sRGB", "-quality", "85", "JPEG:" + destination})
+	var decode []string
+	if imageCoder(path) == "JPEG" {
+		decode = []string{"-define", "jpeg:size=960x960"}
+	}
+	_, err := i.image(ctx, path, decode, []string{"-auto-orient", "-thumbnail", "480x480>", "-background", "white", "-alpha", "remove", "-alpha", "off", "-colorspace", "sRGB", "-quality", "85", "JPEG:" + destination})
 	return err
 }

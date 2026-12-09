@@ -4,6 +4,7 @@ import { translateError, translateMessage, translate, useLanguage } from '@rende
 import { useGallerySelection, gallerySelectionKey, galleryDisplayKey, albumDragType } from './useGallerySelection'
 import { useVirtualGallery, type GalleryGeometry } from './useVirtualGallery'
 import { useGalleryExpansionMotion } from './useGalleryExpansionMotion'
+import { thumbnailPriorityTarget, useThumbnailPriority } from './useThumbnailPriority'
 import { FolderMergeDialog } from './FolderMergeDialog'
 import { AlbumManager, type AlbumControls } from './AlbumManager'
 import { AlbumExplorer } from './AlbumExplorer'
@@ -120,6 +121,7 @@ export const GalleryPage = ({
     const mediaEditRequest = useRef(0), mediaEditPending = useRef(false)
     const [mediaEditLoading, setMediaEditLoading] = useState(false), [mediaEditError, setMediaEditError] = useState('')
     const [viewer, setViewer] = useState<{ mediaId: number; fileId?: number } | null>(null)
+    useThumbnailPriority(pointerSelection.gridRef, listScrollRef, galleryItems, virtual.indices.join(','), explorerId === null && !viewer)
     const closeViewer = useCallback(() => setViewer(null), [])
     useLayoutEffect(() => setViewer(null), [contentVisibility?.key, contentVisibility?.showHidden])
 
@@ -645,7 +647,7 @@ export const GalleryPage = ({
                             </div>
                         }
                         const { media } = item
-                        return <div key={galleryDisplayKey(media)} data-gallery-key={galleryDisplayKey(media)} style={virtual.slotStyle(index)}>
+                        return <div key={galleryDisplayKey(media)} data-gallery-key={galleryDisplayKey(media)} {...thumbnailPriorityTarget(media)} style={virtual.slotStyle(index)}>
                         <GalleryCard
                             details={details}
                             key={media.galleryFile ? `album:${media.id}:file:${media.galleryFile.id}` : `album:${media.id}`}
