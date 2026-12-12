@@ -4,6 +4,22 @@ export type MediaStorageKind = 'app_managed' | 'external_reference' | 'unverifie
 
 export type MediaFileKind = 'image' | 'video' | 'audio' | 'unknown'
 
+export interface DuplicateTarget { fileId: number; revision: number; storageKind: MediaStorageKind }
+
+export interface DuplicateFile extends DuplicateTarget {
+    mediaId: number
+    path: string
+    title: string
+    previewPath: string
+    albums: string[]
+    shared: boolean
+}
+
+export interface DuplicateGroup { hash: string; size: number; files: DuplicateFile[] }
+export interface DuplicateScan { groups: DuplicateGroup[]; skipped: number }
+export interface RemoveDuplicatesRequest { hash: string; keep: DuplicateTarget; remove: DuplicateTarget[] }
+
+
 export type MediaErrorCode =
     | 'INVALID_ARGUMENT'
     | 'NOT_FOUND'
@@ -153,6 +169,9 @@ export interface MediaSummaryDto {
     updatedAt: number | null
 }
 
+export interface AlbumAddition { added: number; alreadyInAlbum: number }
+export interface AlbumSaveResult extends MediaSummaryDto { addition?: AlbumAddition }
+
 export interface AlbumRequest {
 	parentId?: number
     albumId?: number
@@ -167,7 +186,7 @@ export interface AlbumRequest {
 }
 export interface MediaSequence { ids: number[]; title: string; revision: number }
 
-export type AlbumExplorerSort = 'name' | 'date' | 'size' | 'kind' | 'duration'
+export type AlbumExplorerSort = 'albumOrder' | 'name' | 'date' | 'size' | 'kind' | 'duration'
 export interface AlbumExploreRequest {
     mediaId: number; limit?: number; offset?: number; filter?: MediaFilter
     recursive?: boolean; sort?: AlbumExplorerSort; descending?: boolean

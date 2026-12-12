@@ -18,6 +18,35 @@ func albumFiles(ctx context.Context, q queryer, id int64, limit, offset int) ([]
 	return objects(ctx, q, fileSQL+" WHERE "+albumFileWhere+albumFileOrder+" LIMIT ? OFFSET ?", id, id, id, limit, offset)
 }
 
+// PrependAlbumFiles links validated files in request order and returns the number of new links.
+// A missing album or a batch of duplicate links adds no files.
+func PrependAlbumFiles(ctx context.Context, tx *sql.Tx, albumID int64, fileIDs []int64) (int, error) {
+	if len(fileIDs) == 0 {
+		return 0, nil
+	}
+	raw, _ := json.Marshal(fileIDs)
+	rows, err := objects(ctx, tx, `SELECT requested.value AS file_id
+FROM json_each(?) requested JOIN user_album a ON a.media_id=?
+WHERE NOT EXISTS(SELECT 1 FROM user_album_file u WHERE u.album_id=a.media_id AND u.file_id=requested.value)
+GROUP BY requested.value ORDER BY min(requested.key)`, string(raw), albumID)
+	if err != nil || len(rows) == 0 {
+		return 0, err
+	}
+	newFiles := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		newFiles = append(newFiles, row["file_id"].(int64))
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE user_album_file SET position=position+? WHERE album_id=?", len(newFiles), albumID); err != nil {
+		return 0, err
+	}
+	raw, _ = json.Marshal(newFiles)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO user_album_file(album_id,file_id,position)
+SELECT ?,value,key FROM json_each(?)`, albumID, string(raw)); err != nil {
+		return 0, err
+	}
+	return len(newFiles), nil
+}
+
 type AlbumSelection struct {
 	MediaID  int64   `json:"mediaId"`
 	Revision int64   `json:"revision"`
@@ -270,11 +299,11 @@ func (s *Service) SaveAlbum(ctx context.Context, req AlbumRequest) api.Result {
 			return failure(domainError("INVALID_ARGUMENT"))
 		}
 	}
-	var position int64
-	if err = tx.QueryRowContext(ctx, "SELECT coalesce(max(position),-1)+1 FROM user_album_file WHERE album_id=?", id).Scan(&position); err != nil {
-		return failure(err)
-	}
+	unique := make(map[int64]struct{}, len(add))
 	for _, file := range add {
+		if _, seen := unique[file]; seen {
+			continue
+		}
 		if file <= 0 {
 			return failure(domainError("INVALID_ARGUMENT"))
 		}
@@ -285,10 +314,11 @@ func (s *Service) SaveAlbum(ctx context.Context, req AlbumRequest) api.Result {
 		if exists != 1 {
 			return failure(sql.ErrNoRows)
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO user_album_file(album_id,file_id,position) VALUES(?,?,?) ON CONFLICT DO NOTHING", id, file, position); err != nil {
-			return failure(err)
-		}
-		position++
+		unique[file] = struct{}{}
+	}
+	added, err := PrependAlbumFiles(ctx, tx, id, add)
+	if err != nil {
+		return failure(err)
 	}
 	for _, file := range req.RemoveFileIDs {
 		if file <= 0 {
@@ -335,6 +365,9 @@ func (s *Service) SaveAlbum(ctx context.Context, req AlbumRequest) api.Result {
 	obj, err := summary(ctx, tx, id)
 	if err != nil {
 		return failure(err)
+	}
+	if len(req.AddFileIDs)+len(req.AddMediaIDs) > 0 {
+		obj["addition"] = Object{"added": added, "alreadyInAlbum": len(unique) - added}
 	}
 	if err = tx.Commit(); err != nil {
 		return failure(err)

@@ -2,6 +2,8 @@ import type {
 	AlbumExploreRequest,
 	AlbumExplorePage,
     AlbumRequest,
+    AlbumSaveResult,
+    DuplicateScan,
     MediaSequence,
     MediaFileDto,
     MediaDetailDto,
@@ -14,6 +16,7 @@ import type {
     MediaUnregisterFilesRequest,
     MediaUnregisterRequest,
     MediaUnregisterResult,
+    RemoveDuplicatesRequest,
     MediaSuggestionRequest,
     MediaDirectoryDto,
     MediaDirectoryListRequest,
@@ -23,12 +26,14 @@ import type {
 import type { MoveSelection } from './file-move-api'
 
 export interface MediaApi {
+    findDuplicates?(showHidden: boolean, signal: AbortSignal): Promise<MediaResult<DuplicateScan>>
+    removeDuplicates?(request: RemoveDuplicatesRequest): Promise<MediaResult<{ removed: number }>>
     bulkEdit?(request: MediaBulkEditRequest): Promise<MediaResult<MediaBulkEditResult>>
     metadata?(request: { mediaIds: number[]; fileIds: number[]; changedMediaIds?: number[] }): Promise<MediaResult<{ media: MediaSummaryDto[]; files: MediaFileDto[] }>>
 	exploreAlbum(request: AlbumExploreRequest): Promise<MediaResult<AlbumExplorePage>>
     mergeAlbum(request: { title: string; selection: MoveSelection[] }): Promise<MediaResult<MediaSummaryDto>>
     albums(request?: MediaDirectoryListRequest): Promise<MediaResult<MediaPage<MediaSummaryDto>>>
-    saveAlbum(request: AlbumRequest): Promise<MediaResult<MediaSummaryDto>>
+    saveAlbum(request: AlbumRequest): Promise<MediaResult<AlbumSaveResult>>
     sequence(request: { mediaId: number }): Promise<MediaResult<MediaSequence>>
     readFile(request: { fileId: number }): Promise<MediaResult<MediaFileDto>>
     searchSuggest(request: SearchSuggestionRequest): Promise<MediaResult<SearchSuggestionPage>>

@@ -2,7 +2,7 @@ import { translateError, translateMessage, translate, useLanguage } from '@rende
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { getApi } from '@renderer/shared/api'
-import type { AlbumRequest, MediaFileDto, MediaSummaryDto } from '@contracts/media-v2'
+import type { AlbumAddition, AlbumRequest, MediaFileDto, MediaSummaryDto } from '@contracts/media-v2'
 import type { MoveSelection } from '@contracts/file-move-api'
 import { AlbumMediaPicker } from './AlbumMediaPicker'
 import { ActionButton } from '@renderer/shared/components/ui/ActionButton'
@@ -16,9 +16,25 @@ export interface AlbumControls {
     addSelection: () => void
 }
 
-export function AlbumManager({ selection, fileIds, disabled, controlRef, onChanged, onClear, showSelectionActions = true }: {
+export type AlbumAdditionNotice = { id: number; title: string; addition: AlbumAddition }
+
+export function AlbumAddNotice({ notice, disabled, onOpen }: { notice: AlbumAdditionNotice; disabled: boolean; onOpen?: (id: number) => void }) {
+    const { added, alreadyInAlbum } = notice.addition
+    const counts = [added > 0 ? translate('gallery.album.addedCount', { count: added }) : '',
+        alreadyInAlbum > 0 ? translate('gallery.album.alreadyInAlbumCount', { count: alreadyInAlbum }) : ''].filter(Boolean)
+    const message = counts.join(' · ') || translate('gallery.album.noFilesToAdd')
+    return <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+        <p role="status">{translate('gallery.album.addResult', { title: notice.title, message })}</p>
+        {onOpen && <button type="button" data-detail-trigger className="rounded-lg border border-[var(--border-line)] px-2 py-1 disabled:opacity-40" disabled={disabled} onClick={() => onOpen(notice.id)}>{translate('gallery.album.open')}</button>}
+    </div>
+}
+
+export function AlbumManager({ selection, fileIds, disabled, controlRef, onChanged, onClear, onAdded, onOpenAlbum, openAlbumDisabled = false, showSelectionActions = true }: {
     selection: MoveSelection[]; fileIds: number[]; disabled: boolean; controlRef: Ref<AlbumControls>;
     onChanged: (albumId?: number, deleted?: boolean) => void; onClear: () => void
+    onAdded?: (notice: AlbumAdditionNotice) => void
+    onOpenAlbum?: (id: number) => void
+    openAlbumDisabled?: boolean
     showSelectionActions?: boolean
 }) {
     useLanguage()
@@ -32,11 +48,12 @@ export function AlbumManager({ selection, fileIds, disabled, controlRef, onChang
     const [overrideFiles, setOverrideFiles] = useState<number[] | null>(null)
     const [overrideMedia, setOverrideMedia] = useState<number[]>([])
     const [busy, setBusy] = useState(false), [error, setError] = useState('')
+    const [additionNotice, setAdditionNotice] = useState<AlbumAdditionNotice | null>(null)
     const dialog = useRef<HTMLDialogElement>(null), dragging = useRef<number | null>(null), mounted = useRef(true), generation = useRef(0)
     useEffect(() => { mounted.current = true; return () => { mounted.current = false; generation.current++ } }, [])
     const button = 'rounded-lg border border-[var(--border-line)] px-3 py-2 text-sm disabled:opacity-40'
     const input = 'w-full rounded-lg border border-[var(--border-line)] bg-[var(--bg-app)] p-2'
-    function close() { if (busy) return; generation.current++; setMode(mode === 'pick' ? 'edit' : null); setError(''); setDeletePending(false) }
+    function close() { if (busy) return; generation.current++; setMode(mode === 'pick' ? 'edit' : null); setError(''); setDeletePending(false); setAdditionNotice(null) }
     useEffect(() => {
         const node = dialog.current
         if (mode && node && !node.open) node.showModal()
@@ -75,11 +92,16 @@ export function AlbumManager({ selection, fileIds, disabled, controlRef, onChang
     useImperativeHandle(controlRef, () => ({ create, edit, addFiles: openAdd, addMedia: id => openAdd([], [id]), addSelection: () => openAdd() }))
     async function save(request: AlbumRequest, dismiss = false): Promise<boolean> {
         if (busy) return false
-        const own = generation.current; setBusy(true); setError('')
+        const own = generation.current; setBusy(true); setError(''); setAdditionNotice(null)
         try {
             const result = await api.saveAlbum(request)
             if (!mounted.current || own !== generation.current) return false
             if (!result.ok) throw new Error(translateError(result.error))
+            if (request.albumId && result.data.addition) {
+                const notice = { id: result.data.id, title: result.data.title, addition: result.data.addition }
+                if (dismiss) onAdded?.(notice)
+                else setAdditionNotice(notice)
+            }
             onChanged(request.albumId, Boolean(request.delete))
             if (dismiss || request.delete) { generation.current++; setMode(null); onClear() }
             else { setAlbum(result.data); setBusy(false); await loadFiles(result.data) }
@@ -102,6 +124,7 @@ export function AlbumManager({ selection, fileIds, disabled, controlRef, onChang
             <header className="mb-4 flex items-center justify-between gap-3"><h2 id="album-manager-title" className="font-semibold">{mode === 'pick' ? translate("gallery.addMedia") : mode === 'edit' ? translate("gallery.editAlbum") : mode === 'create' ? translate("gallery.album.create") : translate("gallery.album.add")}</h2><ActionButton icon={mode === 'pick' ? <ArrowLeft /> : <X />} label={mode === 'pick' ? translate("gallery.back") : translate("common.close")} disabled={busy} onClick={close} /></header>
             <p className="mb-4 text-sm text-[var(--text-muted)]">{translate("gallery.linkFilesFromMultipleFoldersRemovingFilesFromAn")}</p>
             {error && <p role="alert" className="mb-3 text-sm text-red-500">{translateMessage(error)}</p>}
+            {mode === 'edit' && additionNotice && <AlbumAddNotice notice={additionNotice} disabled={disabled || busy || openAlbumDisabled} onOpen={onOpenAlbum && (id => { close(); onOpenAlbum(id) })} />}
             {(mode === 'create' || mode === 'edit') && <form className="flex gap-2" onSubmit={event => { event.preventDefault(); void save(mode === 'create' ? { title: name, addFileIds, addMediaIds } : { albumId: album!.id, expectedRevision: album!.revision, title: name }, mode === 'create') }}>
                 <input autoFocus aria-label={translate("gallery.albumName")} className={input} value={name} maxLength={1000} onChange={event => setName(event.target.value)} disabled={busy} />
                 <ActionButton type="submit" icon={mode === 'create' ? <Plus /> : <Save />} label={mode === 'create' ? translate("gallery.create") : translate("gallery.saveName")} className="shrink-0" disabled={busy || !name.trim()} />

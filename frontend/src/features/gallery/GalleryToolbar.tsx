@@ -58,10 +58,11 @@ export function GalleryOrderMenu({ sort, descending, onSort, onDescending, disab
     </GalleryActionMenu>
 }
 
-export function GalleryToolbar({ count, disabled, actionDisabled, importDisabled, canImport, hasImportResult, editorDisabled, onOpenEditor, onImport, onRecentImport, onSelectAll, onClear, onRefresh, galleryView, showAlbumFiles, viewDisabled, onViewChange, onShowAlbumFilesChange, presentation }: {
+export function GalleryToolbar({ count, disabled, actionDisabled, importDisabled, canImport, hasImportResult, editorDisabled, onOpenEditor, onImport, onRecentImport, onFindDuplicates, onSelectAll, onClear, onRefresh, galleryView, showAlbumFiles, viewDisabled, onViewChange, onShowAlbumFilesChange, presentation }: {
     presentation?: { layout: GalleryLayout; sort: GallerySort; descending: boolean; onLayout(value: GalleryLayout): void; onSort(value: GallerySort): void; onDescending(value: boolean): void }
     count: number; disabled: boolean; actionDisabled: boolean; importDisabled: boolean; canImport: boolean; hasImportResult: boolean
     onImport: () => void; onRecentImport: () => void; onSelectAll: () => void; onClear: () => void; onRefresh: () => void
+    onFindDuplicates?: () => void
     editorDisabled: boolean; onOpenEditor: () => void
     galleryView: GalleryView; showAlbumFiles: boolean; viewDisabled: boolean
     onViewChange: (view: GalleryView) => void; onShowAlbumFilesChange: (show: boolean) => void
@@ -78,6 +79,7 @@ export function GalleryToolbar({ count, disabled, actionDisabled, importDisabled
         <GalleryActionMenu label={translate("gallery.menu")} disabled={disabled}>
             <button type="button" role="menuitem" className={item} disabled={editorDisabled} onClick={onOpenEditor}>{translate("gallery.editor.createAnimation")}</button>
             {canImport && <><button type="button" role="menuitem" className={item} disabled={importDisabled} onClick={onImport}>{translate("gallery.importFolder")}</button>{hasImportResult && <button type="button" role="menuitem" className={item} onClick={onRecentImport}>{translate("gallery.viewRecentImport")}</button>}</>}
+            {onFindDuplicates && <button type="button" role="menuitem" className={item} disabled={viewDisabled || actionDisabled} onClick={onFindDuplicates}>{translate('duplicates.find')}</button>}
             <button type="button" role="menuitem" className={item} disabled={disabled || actionDisabled} onClick={onSelectAll}>{translate("gallery.selection.all")}</button>
             <button type="button" role="menuitem" className={item} disabled={disabled || !count} onClick={onClear}>{translate("gallery.selection.clear")}</button>
         </GalleryActionMenu>

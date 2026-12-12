@@ -171,14 +171,19 @@ export function createDemoModel() {
                 items.push(item)
             }
             if (request.title?.trim()) item.summary.title = item.summary.customTitle = request.title.trim()
-            item.fileIds = [...new Set([...item.fileIds, ...added])].filter(id => !request.removeFileIds?.includes(id))
+            const existing = new Set(item.fileIds)
+            const candidates = [...new Set(added)]
+            const newFiles = candidates.filter(id => !existing.has(id))
+            item.fileIds = [...newFiles, ...item.fileIds].filter(id => !request.removeFileIds?.includes(id))
             if (request.moveFileId && item.fileIds.includes(request.moveFileId)) {
                 item.fileIds = item.fileIds.filter(id => id !== request.moveFileId)
                 const index = request.beforeFileId ? item.fileIds.indexOf(request.beforeFileId) : -1
                 item.fileIds.splice(index < 0 ? item.fileIds.length : index, 0, request.moveFileId)
             }
             touch(item)
-            return ok(summary(item))
+            const addition = (request.addFileIds?.length || request.addMediaIds?.length)
+                ? { added: newFiles.length, alreadyInAlbum: candidates.length - newFiles.length } : undefined
+            return ok({ ...summary(item), addition })
         },
         async exploreAlbum(request) {
             const item = find(request.mediaId)
@@ -188,10 +193,17 @@ export function createDemoModel() {
                 const value = file(id), owner = value && find(value.mediaId)
                 return value && owner && matches(owner, request.filter) ? [{ kind: 'file' as const, file: value, albumId: item.summary.id, title: value.title || value.fileKey }] : []
             })
+            const sort = request.sort ?? 'albumOrder'
+            const positions = new Map(item.fileIds.map((id, position) => [id, position]))
             entries.sort((a, b) => {
                 if (a.kind !== 'file' || b.kind !== 'file') return 0
-                const field = request.sort
-                const result = field === 'date' ? a.file.createdAt - b.file.createdAt : field === 'size' ? (a.file.filesize || 0) - (b.file.filesize || 0) : field === 'duration' ? (a.file.duration || 0) - (b.file.duration || 0) : field === 'kind' ? a.file.kind.localeCompare(b.file.kind) : a.title.localeCompare(b.title)
+                if (sort === 'albumOrder') {
+                    const first = positions.get(a.file.id), second = positions.get(b.file.id)
+                    if (first !== undefined && second !== undefined) return request.descending ? second - first : first - second
+                    if (first !== undefined) return -1
+                    if (second !== undefined) return 1
+                }
+                const result = sort === 'date' ? a.file.createdAt - b.file.createdAt : sort === 'size' ? (a.file.filesize || 0) - (b.file.filesize || 0) : sort === 'duration' ? (a.file.duration || 0) - (b.file.duration || 0) : sort === 'kind' ? a.file.kind.localeCompare(b.file.kind) : a.title.localeCompare(b.title)
                 return request.descending ? -result : result
             })
             if (!request.recursive) entries.unshift(...items.filter(child => child.summary.parentId === item.summary.id).map(child => ({ kind: 'album' as const, album: summary(child) })))

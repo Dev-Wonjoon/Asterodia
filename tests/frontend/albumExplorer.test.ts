@@ -114,6 +114,9 @@ it('inherits the gallery filter and carries the active search through nested alb
 })
 it('persists view, sorting, visible columns and the preview pane independently for each album', async () => {
     const unmount = await render()
+    expect(api.media.exploreAlbum.mock.lastCall![0]).toMatchObject({ sort: 'albumOrder', descending: false })
+    await menu()
+    expect(document.querySelector<HTMLSelectElement>('[aria-label="정렬"]')!.selectedOptions[0].textContent).toBe('앨범 순서')
     await change('보기', 'details'); await change('정렬', 'size'); await clickButton('오름차순')
     await toggle('미리보기 창'); await toggle('크기')
     expect(document.querySelector('thead')?.textContent).not.toContain('크기')
@@ -188,7 +191,7 @@ it('confirms album-reference removal before Delete and preserves the selection o
 })
 it('falls back to safe preferences when stored values are malformed', () => {
     localStorage.setItem('asterodia:album-view:1', JSON.stringify({ mode: 'bad', iconSize: 1000, sort: 'bad', columns: ['kind', 'kind', 'other'] }))
-    expect(readExplorerPreferences(1)).toMatchObject({ mode: 'icons', iconSize: 240, sort: 'name', columns: ['kind'] })
+    expect(readExplorerPreferences(1)).toMatchObject({ mode: 'icons', iconSize: 240, sort: 'albumOrder', columns: ['kind'] })
 })
 it('restores album selection under StrictMode while shared hiding rules are active', async () => {
     api.getContentFilters.mockResolvedValue({ hiddenPlatforms: ['blocked'], hiddenTags: [] })

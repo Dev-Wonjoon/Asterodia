@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Dev-Wonjoon/Asterodia/internal/api"
+	"github.com/Dev-Wonjoon/Asterodia/internal/media"
 )
 
 type OutputOptionsRequest struct {
@@ -144,21 +145,16 @@ func classifyOutput(ctx context.Context, tx *sql.Tx, req CreateRequest, mediaID,
 		}
 	}
 	for _, id := range req.AlbumIDs {
-		result, err := tx.ExecContext(ctx, `INSERT INTO user_album_file(album_id,file_id,position) SELECT a.media_id,?,coalesce((SELECT max(position)+1 FROM user_album_file WHERE album_id=a.media_id),0) FROM user_album a WHERE a.media_id=? ON CONFLICT DO NOTHING`, fileID, id)
-		if err != nil {
-			return 0, err
-		}
-		count, err := result.RowsAffected()
+		count, err := media.PrependAlbumFiles(ctx, tx, id, []int64{fileID})
 		if err != nil {
 			return 0, err
 		}
 		if count == 0 {
 			skipped++
+			continue
 		}
-		if count > 0 {
-			if _, err = tx.ExecContext(ctx, "UPDATE media SET revision=revision+1,updated_at=? WHERE id=?", now(), id); err != nil {
-				return 0, err
-			}
+		if _, err = tx.ExecContext(ctx, "UPDATE media SET revision=revision+1,updated_at=? WHERE id=?", now(), id); err != nil {
+			return 0, err
 		}
 	}
 	return skipped, nil

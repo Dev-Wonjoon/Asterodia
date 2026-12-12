@@ -954,11 +954,14 @@ it('drags one expanded file without starting a marquee or including unrelated se
  const over = await dragEvent('dragover', dropAlbum().querySelector('h2 button')!, transfer)
  expect(over.defaultPrevented).toBe(true); expect(transfer.dropEffect).toBe('copy')
  expect(dropAlbum().dataset.dropActive).toBe('true')
+ api.media.saveAlbum.mockResolvedValueOnce({ok:true,data:{id:9,title:'여행',revision:4,addition:{added:0,alreadyInAlbum:1}}})
  await dragEvent('drop', dropAlbum(), transfer)
  expect(api.media.saveAlbum).toHaveBeenCalledExactlyOnceWith({ albumId: 9, expectedRevision: 3, addFileIds: [22], addMediaIds: [] })
  expect(mocks.refresh).toHaveBeenCalledOnce()
  expect(document.querySelector('[aria-label="선택 항목 작업"]')).toBeNull()
- expect(document.body.textContent).toContain('‘여행’ 앨범에 추가했습니다.')
+ expect(document.body.textContent).toContain('‘여행’ 앨범 · 1개는 이미 있음')
+ await clickButton('앨범 열기')
+ expect(api.media.exploreAlbum).toHaveBeenLastCalledWith(expect.objectContaining({mediaId:9}))
 })
 
 it('drags all selected files from a selected card and retains them on cancellation', async () => {

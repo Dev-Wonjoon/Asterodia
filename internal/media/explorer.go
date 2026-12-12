@@ -122,7 +122,7 @@ func explorerFileFilter(f Filter) (string, []any) {
 
 func (s *Service) ExploreAlbum(ctx context.Context, req ExploreAlbumRequest) api.Result {
 	limit, err := pageBounds(req.Limit, req.Offset)
-	order, ok := map[string]string{"": "title COLLATE NOCASE", "name": "title COLLATE NOCASE", "date": "createdAt", "size": "size", "kind": "kind", "duration": "duration"}[req.Sort]
+	order, ok := map[string]string{"": "albumPosition", "albumOrder": "albumPosition", "name": "title COLLATE NOCASE", "date": "createdAt", "size": "size", "kind": "kind", "duration": "duration"}[req.Sort]
 	if err != nil || req.MediaID <= 0 || !ok {
 		return failure(domainError("INVALID_ARGUMENT"))
 	}
@@ -161,13 +161,19 @@ func (s *Service) ExploreAlbum(ctx context.Context, req ExploreAlbumRequest) api
 	}
 	fileWhere, fileArgs := explorerFileFilter(req.Filter)
 	cte := `WITH RECURSIVE visible(id) AS (SELECT m.id FROM media m WHERE ` + visibleWhere + `),
- containers(id) AS (SELECT ? UNION SELECT ap.album_id FROM album_parent ap JOIN containers c ON c.id=ap.parent_id JOIN visible v ON v.id=ap.album_id WHERE ?),
- members(fileId,albumId) AS (SELECT f.id,c.id FROM containers c JOIN media_file f ON f.media_id=c.id UNION SELECT a.file_id,c.id FROM containers c JOIN user_album_file a ON a.album_id=c.id),
+ root(id) AS (VALUES (?)),
+ containers(id) AS (SELECT id FROM root UNION SELECT ap.album_id FROM album_parent ap JOIN containers c ON c.id=ap.parent_id JOIN visible v ON v.id=ap.album_id WHERE ?),
+ members(fileId,albumId,position) AS (
+ SELECT f.id,c.id,f.position FROM containers c JOIN media_file f ON f.media_id=c.id
+ UNION ALL SELECT a.file_id,c.id,a.position FROM containers c JOIN user_album_file a ON a.album_id=c.id
+ ),
  entries AS (
- SELECT 0 AS ordinal,m.id AS id,m.id AS albumId,coalesce(nullif(m.custom_title,''),nullif(m.source_title,''),'제목 없음') AS title,m.created_at AS createdAt,0 AS size,'album' AS kind,0 AS duration
+ SELECT 0 AS ordinal,m.id AS id,m.id AS albumId,coalesce(nullif(m.custom_title,''),nullif(m.source_title,''),'제목 없음') AS title,m.created_at AS createdAt,0 AS size,'album' AS kind,0 AS duration,NULL AS albumPosition
  FROM album_parent ap JOIN containers c ON c.id=ap.parent_id JOIN visible v ON v.id=ap.album_id JOIN media m ON m.id=ap.album_id WHERE ` + folderWhere + `
  UNION ALL
- SELECT 1,f.id,min(mem.albumId),coalesce(nullif(f.title,''),nullif(f.relative_path,''),f.file_key),f.created_at,coalesce(f.filesize,0),f.kind,coalesce(f.duration,0)
+ SELECT 1,f.id,coalesce(min(CASE WHEN mem.albumId=(SELECT id FROM root) THEN mem.albumId END),min(mem.albumId)),
+ coalesce(nullif(f.title,''),nullif(f.relative_path,''),f.file_key),f.created_at,coalesce(f.filesize,0),f.kind,coalesce(f.duration,0),
+ min(CASE WHEN mem.albumId=(SELECT id FROM root) THEN mem.position END)
  FROM members mem JOIN media_file f ON f.id=mem.fileId JOIN media m ON m.id=f.media_id LEFT JOIN profiles p ON p.id=f.profile_id LEFT JOIN platform pl ON pl.id=f.platform_id WHERE ` + fileWhere + ` GROUP BY f.id
  ) `
 	args := append([]any{}, visibleArgs...)
@@ -205,7 +211,12 @@ func (s *Service) ExploreAlbum(ctx context.Context, req ExploreAlbumRequest) api
 	if req.Descending {
 		direction = " DESC"
 	}
-	rows, err := objects(ctx, tx, cte+fmt.Sprintf("SELECT ordinal,id,albumId,title FROM entries ORDER BY ordinal,%s%s,id LIMIT ? OFFSET ?", order, direction), append(args, limit, req.Offset)...)
+	order += direction
+	if req.Sort == "" || req.Sort == "albumOrder" {
+		// Keep folders first and put files from the current album before descendant-only matches.
+		order = "albumPosition IS NULL," + order + ",CASE WHEN albumPosition IS NULL THEN title END COLLATE NOCASE" + direction
+	}
+	rows, err := objects(ctx, tx, cte+"SELECT ordinal,id,albumId,title FROM entries ORDER BY ordinal,"+order+",id LIMIT ? OFFSET ?", append(args, limit, req.Offset)...)
 	if err != nil {
 		return failure(err)
 	}

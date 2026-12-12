@@ -6,8 +6,9 @@ import { useVirtualGallery, type GalleryGeometry } from './useVirtualGallery'
 import { useGalleryExpansionMotion } from './useGalleryExpansionMotion'
 import { thumbnailPriorityTarget, useThumbnailPriority } from './useThumbnailPriority'
 import { FolderMergeDialog } from './FolderMergeDialog'
-import { AlbumManager, type AlbumControls } from './AlbumManager'
+import { AlbumAddNotice, AlbumManager, type AlbumAdditionNotice, type AlbumControls } from './AlbumManager'
 import { AlbumExplorer } from './AlbumExplorer'
+import { DuplicateMediaView } from './DuplicateMediaView'
 import { MediaViewer } from './MediaViewer'
 import { useConfirm } from '@renderer/shared/hooks/useConfirm'
 import { MediaEditLauncher, type MediaEditControls } from '../mediaedit/MediaEditLauncher'
@@ -87,14 +88,17 @@ export const GalleryPage = ({
     useEffect(() => { ++generation.current; return () => { ++generation.current } }, [store])
     const listScrollRef = useRef<HTMLDivElement>(null)
     const [explorerId, setExplorerId] = useState<number | null>(null)
+    const [duplicatesOpen, setDuplicatesOpen] = useState(false)
+    const [duplicatesBusy, setDuplicatesBusy] = useState(false)
+    const libraryViewOpen = explorerId !== null || duplicatesOpen
     const galleryPosition = useRef<{ scroll: number; focus: HTMLElement | null }>({ scroll: 0, focus: null })
-    useEffect(() => { onExplorerChange?.(explorerId !== null) }, [explorerId, onExplorerChange])
+    useEffect(() => { onExplorerChange?.(libraryViewOpen) }, [libraryViewOpen, onExplorerChange])
     useEffect(() => () => onExplorerChange?.(false), [onExplorerChange])
     useLayoutEffect(() => {
-        if (explorerId !== null) return
+        if (libraryViewOpen) return
         if (listScrollRef.current) listScrollRef.current.scrollTop = galleryPosition.current.scroll
         if (galleryPosition.current.focus?.isConnected) galleryPosition.current.focus.focus({ preventScroll: true })
-    }, [explorerId])
+    }, [libraryViewOpen])
     const selectionLocked = useRef(false)
     const galleryGeometry = useRef<GalleryGeometry | null>(null)
     const pointerSelection = useGallerySelection(state.list.page.data, selectionLocked, listScrollRef, JSON.stringify([filter ?? {}, favoritesOnly, galleryView, showAlbumFiles, contentVisibility?.key, contentVisibility?.showHidden]), galleryGeometry)
@@ -121,7 +125,7 @@ export const GalleryPage = ({
     const mediaEditRequest = useRef(0), mediaEditPending = useRef(false)
     const [mediaEditLoading, setMediaEditLoading] = useState(false), [mediaEditError, setMediaEditError] = useState('')
     const [viewer, setViewer] = useState<{ mediaId: number; fileId?: number } | null>(null)
-    useThumbnailPriority(pointerSelection.gridRef, listScrollRef, galleryItems, virtual.indices.join(','), explorerId === null && !viewer)
+    useThumbnailPriority(pointerSelection.gridRef, listScrollRef, galleryItems, virtual.indices.join(','), !libraryViewOpen && !viewer)
     const closeViewer = useCallback(() => setViewer(null), [])
     useLayoutEffect(() => setViewer(null), [contentVisibility?.key, contentVisibility?.showHidden])
 
@@ -134,7 +138,7 @@ export const GalleryPage = ({
     const [albumDropBusy, setAlbumDropBusy] = useState(false)
     const albumDropPending = useRef(false), albumDropRequest = useRef(0)
     const [hoveredAlbumId, setHoveredAlbumId] = useState<number | null>(null)
-    const [albumDropError, setAlbumDropError] = useState(''), [albumDropNotice, setAlbumDropNotice] = useState('')
+    const [albumDropError, setAlbumDropError] = useState(''), [albumDropNotice, setAlbumDropNotice] = useState<string | AlbumAdditionNotice>('')
     const [cardError, setCardError] = useState('')
     const [mergeSelection, setMergeSelection] = useState<MoveSelection[] | null>(null)
     const bulk = useGalleryBulkActions(store, [...pointerSelection.entries.values()], (ids, command) => pointerSelection.removeMedia(ids, command === 'unregister'))
@@ -144,7 +148,7 @@ export const GalleryPage = ({
         dirtyRef.current = dirty
         setDraftDirty(dirty)
     }, [])
-    useLeaveGuard(draftDirty, state.busy || bulk.busy || moveBusy || albumDropBusy || mergeSelection !== null)
+    useLeaveGuard(draftDirty, state.busy || bulk.busy || moveBusy || albumDropBusy || duplicatesBusy || mergeSelection !== null)
 
     const thumbnailBlocked = useRef(false)
     thumbnailBlocked.current = Boolean(draftDirty || albumDropBusy || pointerSelection.albumDrag || pointerSelection.dragging || viewer !== null || tagCommand !== null)
@@ -316,7 +320,7 @@ export const GalleryPage = ({
     }
 
     const disabled = state.busy || bulk.busy || albumDropBusy || list.status !== 'ready'
-    const toolbarDisabled = disabled || moveBusy || draftDirty || state.needsRefresh || mergeSelection !== null || explorerId !== null
+    const toolbarDisabled = disabled || moveBusy || draftDirty || state.needsRefresh || mergeSelection !== null || libraryViewOpen
     const pageDisabled = toolbarDisabled || list.refreshing
     const importedRequest = useRef(0)
     useEffect(() => {
@@ -464,7 +468,8 @@ export const GalleryPage = ({
                 }
             }
             if (!result.ok) throw new Error(translateError(result.error))
-            setAlbumDropNotice(notice)
+            const { addition } = result.data
+            setAlbumDropNotice(addition ? { id: album.id, title: result.data.title || album.title, addition } : notice)
             clearSelection()
             // Keep the next write blocked until the new album revision is visible.
             const refreshed = await store.refresh()
@@ -522,16 +527,23 @@ export const GalleryPage = ({
         void downloads.openDetail(jobId)
     }
 
-    async function openAlbum(id: number) {
-        if (pageDisabled || !await closeDetail()) return
+    async function openLibraryView(open: () => void) {
+        if (pageDisabled || viewer || !await closeDetail()) return
         galleryPosition.current = { scroll: listScrollRef.current?.scrollTop ?? 0, focus: document.activeElement instanceof HTMLElement ? document.activeElement : null }
-        setExplorerId(id)
+        open()
     }
+
+    const openAlbum = (id: number) => openLibraryView(() => setExplorerId(id))
+    const openAddedAlbum = (id: number) => void openAlbum(id)
+    const mediaApi = getApi().media
+    const canFindDuplicates = !favoritesOnly && !filter && mediaApi.findDuplicates && mediaApi.removeDuplicates
 
     return (
         <>
         {explorerId !== null && <AlbumExplorer mediaId={explorerId} initialFilter={filter} onClose={() => setExplorerId(null)} onChanged={() => { void store.refresh() }} />}
-        <div hidden={explorerId !== null} inert={explorerId !== null} className="h-full">
+        {duplicatesOpen && <DuplicateMediaView showHidden={contentVisibility?.showHidden ?? false} busy={duplicatesBusy} onBusyChange={setDuplicatesBusy}
+            onClose={() => setDuplicatesOpen(false)} onChanged={() => { clearSelection(); void store.refresh() }} />}
+        <div hidden={libraryViewOpen} inert={libraryViewOpen} className="h-full">
         {conversion && <BatchConvertPanel selection={conversion.selection} initialMode={conversion.mode} onClose={() => setConversion(null)} onChanged={() => requestGalleryRefresh.current()} />}
         {viewer && <MediaViewer mediaId={viewer.mediaId} fileId={viewer.fileId} onClose={closeViewer} />}
         {mergeSelection && <FolderMergeDialog selection={mergeSelection} onClose={() => setMergeSelection(null)} onChanged={() => { clearSelection(); void store.refresh() }} onStarted={(jobId, error) => moveControls.current?.track(jobId, error)} />}
@@ -547,7 +559,14 @@ export const GalleryPage = ({
                     <button type="button" className="shrink-0 rounded-lg border border-[var(--border-line)] px-2 py-1.5 text-sm disabled:opacity-40" disabled={state.busy || draftDirty} onClick={() => setConversion({ selection: selectedTargets(), mode: 'convert' })}>{translate('conversion.title')}</button>
                     <MediaEditLauncher compact controlRef={mediaEditControls} disabled={state.busy || bulk.busy || moveBusy || albumDropBusy || draftDirty} />
                     <AlbumManager selection={selection} fileIds={albumFileIds} disabled={toolbarDisabled} controlRef={albumControls} showSelectionActions={false}
-                        onChanged={(id, deleted) => { if (deleted && store.getSnapshot().detail.mediaId === id) store.closeDetail(); void store.refresh() }} onClear={clearSelection} />
+                        onAdded={setAlbumDropNotice} onOpenAlbum={openAddedAlbum} openAlbumDisabled={pageDisabled}
+                        onChanged={(id, deleted) => {
+                            if (deleted) {
+                                if (store.getSnapshot().detail.mediaId === id) store.closeDetail()
+                                setAlbumDropNotice(current => typeof current !== 'string' && current.id === id ? '' : current)
+                            }
+                            void store.refresh()
+                        }} onClear={clearSelection} />
                     <div data-gallery-selection-dock className="min-w-0 flex-1">
                     {selectionActive ? <div key="selection" data-gallery-header-mode="selection" className="gallery-header-switch">
                         <GallerySelectionBar active={pointerSelection.dragging} count={pointerSelection.dragging ? pointerSelection.entries.size : selection.length + albumFileIds.length} groupCount={selection.length} fileCount={albumFileIds.length} total={list.status === 'ready' ? list.page.total : null} disabled={pageDisabled || pointerSelection.dragging}
@@ -560,6 +579,7 @@ export const GalleryPage = ({
                         onViewChange={setGalleryView} onShowAlbumFilesChange={setShowAlbumFiles}
                         editorDisabled={mediaEditLoading} onOpenEditor={() => { setMediaEditError(''); mediaEditControls.current?.open() }}
                         onImport={() => importControls.current?.choose()} onRecentImport={() => importControls.current?.reopen()}
+                        onFindDuplicates={canFindDuplicates ? () => { void openLibraryView(() => setDuplicatesOpen(true)) } : undefined}
                         onSelectAll={pointerSelection.all}
                         onClear={clearSelection} onRefresh={() => { clearSelection(); void store.refresh() }} /></div>}
                     </div>
@@ -603,7 +623,8 @@ export const GalleryPage = ({
                         {translateMessage(state.notice)}
                     </p>
                 )}
-                {albumDropNotice && <p role="status" className="text-sm">{translateMessage(albumDropNotice)}</p>}
+                {albumDropNotice && (typeof albumDropNotice === 'string' ? <p role="status" className="text-sm">{translateMessage(albumDropNotice)}</p>
+                    : <AlbumAddNotice notice={albumDropNotice} disabled={pageDisabled} onOpen={openAddedAlbum} />)}
                 {albumDropError && <p role="alert" className="text-sm text-red-500">{translateMessage(albumDropError)} {translate("gallery.refreshTheGalleryToCheckTheChanges")}</p>}
 
                 {state.writeError && (
