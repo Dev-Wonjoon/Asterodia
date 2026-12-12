@@ -89,7 +89,12 @@ func (s *Service) saveAlbum(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	result := s.library.SaveAlbum(ctx, *req)
 	if result.OK {
-		result.Data = publicSummary(result.Data.(media.Object))
+		album := result.Data.(media.Object)
+		public := publicSummary(album)
+		if addition, ok := album["addition"]; ok {
+			public["addition"] = addition
+		}
+		result.Data = public
 	}
 	respond(w, r, result)
 }

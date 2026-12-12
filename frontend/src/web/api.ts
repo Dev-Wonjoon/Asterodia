@@ -3,7 +3,7 @@ import { openBrowserLink } from '@renderer/shared/utils/externalLink'
 import type { MediaApi } from '@contracts/media-api'
 import type { MediaEditApi } from '@contracts/media-edit-api'
 import type { MediaFileDto, MediaFilter, MediaSummaryDto, MediaDetailDto, MediaResult, MediaPage, ContentFilters } from '@contracts/media-v2'
-import type { AlbumExplorePage } from '@contracts/media-v2'
+import type { AlbumExplorePage, AlbumSaveResult } from '@contracts/media-v2'
 
 export async function request<T>(path: string, options?: RequestInit): Promise<T> {
     const response = await fetch(path, { credentials: 'same-origin', ...options })
@@ -35,14 +35,14 @@ const media: MediaApi = {
     exploreAlbum: value => result(async () => {
         const query = filterParameters(value.filter)
         query.set('limit', String(value.limit ?? 100)); query.set('offset', String(value.offset ?? 0))
-        query.set('recursive', value.recursive ? '1' : '0'); query.set('sort', value.sort ?? 'name'); query.set('descending', value.descending ? '1' : '0')
+        query.set('recursive', value.recursive ? '1' : '0'); query.set('sort', value.sort ?? 'albumOrder'); query.set('descending', value.descending ? '1' : '0')
         const page = await request<AlbumExplorePage>(`/api/albums/${value.mediaId}/contents?` + query)
         return { ...page, album: summary(page.album), data: page.data.map(entry => entry.kind === 'album' ? { ...entry, album: summary(entry.album) } : { ...entry, file: fileDTO(entry.file) }) }
     }),
     saveAlbum: async value => {
         const access = await request<{ csrf: string }>('/api/albums/access')
-        const response = await request<MediaResult<MediaSummaryDto>>('/api/albums', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Asterodia-CSRF': access.csrf }, body: JSON.stringify(value) })
-        return response.ok ? { ok: true, data: summary(response.data) } : response
+        const response = await request<MediaResult<AlbumSaveResult>>('/api/albums', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Asterodia-CSRF': access.csrf }, body: JSON.stringify(value) })
+        return response.ok ? { ok: true, data: { ...summary(response.data), addition: response.data.addition } } : response
     },
     list: (value = {}) => result(async () => {
         const query = filterParameters(value.filter)

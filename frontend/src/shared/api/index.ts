@@ -110,6 +110,8 @@ const api: AppApi = {
     },
     database: { import: () => response(DesktopService.ImportDatabase()) },
     media: {
+        findDuplicates: (showHidden, signal) => response(MediaService.FindDuplicates(showHidden).cancelOn(signal)),
+        removeDuplicates: request => response(MediaService.RemoveDuplicates(wire(request))),
         bulkEdit: request => response(MediaService.BulkEdit(wire(request))),
         metadata: request => response(MediaService.Metadata(wire(request))),
         exploreAlbum: request => response(MediaService.ExploreAlbum(wire(request))),

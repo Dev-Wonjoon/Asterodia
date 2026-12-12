@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,6 +30,9 @@ func outputAlbum(t *testing.T, f *fixture, title string) int64 {
 func TestOutputDirectoryStoresOneFileWithAlbumReferencesAndResultTags(t *testing.T) {
 	f := newFixture(t)
 	a, b := outputAlbum(t, f, "여행"), outputAlbum(t, f, "움짤")
+	if _, err := f.db.Exec("INSERT INTO user_album_file(album_id,file_id,position) VALUES(?,?,0)", a, f.fileID); err != nil {
+		t.Fatal(err)
+	}
 	v := f.prepare(t, "gif")
 	destination := filepath.Join(f.root, "working")
 	req := mediaedit.CreateRequest{RequestID: uuid.NewString(), SessionID: v.ID, Kind: "webp", Crop: engine.EditCrop{Width: 160, Height: 120}, OutputDirectory: destination, AlbumIDs: []int64{b, a, a}, TagNames: []string{" 여행 ", "움짤", "여행"}}
@@ -47,6 +51,10 @@ func TestOutputDirectoryStoresOneFileWithAlbumReferencesAndResultTags(t *testing
 	f.db.QueryRow("SELECT count(*) FROM media_tag WHERE media_id=(SELECT media_id FROM media_file WHERE id=?)", f.fileID).Scan(&originalTags)
 	if copies != 1 || links != 2 || tags != 2 || originalTags != 0 {
 		t.Fatalf("copies=%d links=%d tags=%d originalTags=%d", copies, links, tags, originalTags)
+	}
+	sequence := success[media.Object](t, media.NewService(f.db).Sequence(t.Context(), media.SequenceRequest{MediaID: a}))
+	if got, want := sequence["ids"].([]int64), []int64{*job.ResultFileID, f.fileID}; !slices.Equal(got, want) {
+		t.Fatalf("album sequence = %v, want %v", got, want)
 	}
 	physical := 0
 	if err := filepath.WalkDir(destination, func(path string, entry os.DirEntry, err error) error {

@@ -3,6 +3,7 @@ package database_test
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -373,6 +374,39 @@ func TestUserAlbumsPreserveOwnershipAndOrder(t *testing.T) {
 			t.Fatal("broken references")
 		}
 	}
+}
+
+func TestExistingAlbumPrependsOnlyNewFilesInRequestOrder(t *testing.T) {
+	root := migrationRoot(t)
+	db := latestDB(t, filepath.Join(root, "album-prepend.db"))
+	catalog := media.NewService(db)
+	for id := int64(1); id <= 5; id++ {
+		addModernMedia(t, db, id, fmt.Sprintf("https://example.test/%d", id), fmt.Sprintf("source %d", id), filepath.Join(root, fmt.Sprintf("%d.mp4", id)), fmt.Sprint(id))
+	}
+	ctx := t.Context()
+	album := albumObject(t, catalog.SaveAlbum(ctx, media.AlbumRequest{Title: albumTitle("앨범"), AddFileIDs: []int64{2, 1}}))
+	id := album["id"].(int64)
+	add := func(files, sources []int64, added, alreadyInAlbum int) {
+		t.Helper()
+		album = albumObject(t, catalog.SaveAlbum(ctx, media.AlbumRequest{AlbumID: id, ExpectedRevision: album["revision"].(int64), AddFileIDs: files, AddMediaIDs: sources}))
+		counts := album["addition"].(media.Object)
+		if counts["added"] != added || counts["alreadyInAlbum"] != alreadyInAlbum {
+			t.Fatalf("addition result = %v, want %d added and %d already present", counts, added, alreadyInAlbum)
+		}
+	}
+	check := func(want ...int64) {
+		t.Helper()
+		sequence := albumObject(t, catalog.Sequence(ctx, media.SequenceRequest{MediaID: id}))
+		if got := sequence["ids"].([]int64); !slices.Equal(got, want) {
+			t.Fatalf("sequence = %v, want %v", got, want)
+		}
+	}
+	add([]int64{1, 4, 4}, []int64{1, 3, 4}, 2, 1)
+	check(4, 3, 2, 1)
+	add([]int64{2, 5}, nil, 1, 1)
+	check(5, 4, 3, 2, 1)
+	add([]int64{2, 4, 4}, nil, 0, 2)
+	check(5, 4, 3, 2, 1)
 }
 
 func TestUserAlbumImportRemapsMembersAndEmptyAlbums(t *testing.T) {

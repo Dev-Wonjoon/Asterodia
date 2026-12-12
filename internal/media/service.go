@@ -618,14 +618,26 @@ func (s *Service) unregister(ctx context.Context, req UnregisterRequest, all boo
 		return failure(err)
 	}
 	defer tx.Rollback()
-	if err = checkWrite(ctx, tx, req.MediaID, req.ExpectedRevision); err != nil {
+	result := unregisterInTx(ctx, tx, req, all)
+	if !result.OK {
+		return result
+	}
+	if err = tx.Commit(); err != nil {
+		return failure(err)
+	}
+	return result
+}
+
+func unregisterInTx(ctx context.Context, tx *sql.Tx, req UnregisterRequest, all bool) api.Result {
+	if err := checkWrite(ctx, tx, req.MediaID, req.ExpectedRevision); err != nil {
 		return failure(err)
 	}
 	var isAlbum int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM user_album WHERE media_id=?", req.MediaID).Scan(&isAlbum); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM user_album WHERE media_id=?", req.MediaID).Scan(&isAlbum); err != nil {
 		return failure(err)
 	}
 	if isAlbum == 1 {
+		var err error
 		var revision any
 		if all {
 			_, err = tx.ExecContext(ctx, "DELETE FROM media WHERE id=?", req.MediaID)
@@ -646,9 +658,6 @@ func (s *Service) unregister(ctx context.Context, req UnregisterRequest, all boo
 			}
 		}
 		if err != nil {
-			return failure(err)
-		}
-		if err = tx.Commit(); err != nil {
 			return failure(err)
 		}
 		return api.Success(Object{"mediaId": req.MediaID, "parentRemoved": all, "revision": revision, "cleanupTaskId": nil, "unlinkedFileIds": req.FileIDs})
@@ -720,9 +729,6 @@ func (s *Service) unregister(ctx context.Context, req UnregisterRequest, all boo
 		if _, err = tx.ExecContext(ctx, "UPDATE media SET revision=revision+1,updated_at=? WHERE id=?", time.Now().UnixMilli(), req.MediaID); err != nil {
 			return failure(err)
 		}
-	}
-	if err = tx.Commit(); err != nil {
-		return failure(err)
 	}
 	return api.Success(Object{"mediaId": req.MediaID, "parentRemoved": removed, "revision": revision, "cleanupTaskId": taskID, "removedFileIds": removedIDs, "remainingFileCount": count, "removedManagedFileCount": len(paths)})
 }

@@ -47,10 +47,14 @@ it('creates a virtual album from selected files and groups without requesting an
     expect(p.onChanged).toHaveBeenCalledOnce(); expect(p.onClear).toHaveBeenCalledOnce(); expect(document.querySelector('dialog')).toBeNull()
 })
 it('adds an individual detail file using the chosen album revision', async () => {
-    const p = props(); await mount(h(AlbumManager, p)); await act(async () => p.controlRef.current!.addFiles([12]))
+    const onAdded = vi.fn()
+    const addition = { added: 0, alreadyInAlbum: 1 }
+    api.saveAlbum.mockResolvedValueOnce(ok({ ...album, revision: 4, addition }))
+    const p = props(); await mount(h(AlbumManager, { ...p, onAdded })); await act(async () => p.controlRef.current!.addFiles([12]))
     const select = document.querySelector<HTMLSelectElement>('select')!
     await act(async () => { select.value = '9'; select.dispatchEvent(new Event('change', { bubbles: true })) }); await clickButton('선택한 앨범에 추가')
     expect(api.saveAlbum).toHaveBeenCalledExactlyOnceWith({ albumId: 9, expectedRevision: 3, addFileIds: [12], addMediaIds: [] })
+    expect(onAdded).toHaveBeenCalledExactlyOnceWith({ id: 9, title: '여행', addition })
 })
 it('reorders album members and confirms album-only deletion inside its modal', async () => {
     const p = props(); await mount(h(AlbumManager, p)); await act(async () => p.controlRef.current!.edit(album))
@@ -70,8 +74,8 @@ it('keeps a failed write visible and does not report success or discard selectio
     expect(p.onChanged).not.toHaveBeenCalled(); expect(p.onClear).not.toHaveBeenCalled(); expect(document.querySelector('dialog')).not.toBeNull()
 })
 
-async function openPicker(strict = false) {
-    const p = props(), element = h(AlbumManager, p)
+async function openPicker(strict = false, onOpenAlbum?: (id: number) => void) {
+    const p = props(), element = h(AlbumManager, { ...p, onOpenAlbum })
     await mount(strict ? h(StrictMode, null, element) : element)
     await act(async () => p.controlRef.current!.edit(album))
     await clickButton('미디어 추가')
@@ -84,7 +88,9 @@ async function check(title: string) {
 }
 it('adds unique files across folders to the open album and disables all existing members', async () => {
     api.get.mockImplementation(async (request: any) => ok({ ...album, id: request.mediaId, files: { data: request.mediaId === 9 ? files : request.mediaId === 10 ? [file(99), file(12), file(13)] : [file(12), file(22)], hasNextPage: false } }))
-    const p = await openPicker()
+    const onOpenAlbum = vi.fn()
+    api.saveAlbum.mockResolvedValueOnce(ok({ ...album, revision: 4, addition: { added: 3, alreadyInAlbum: 0 } }))
+    const p = await openPicker(false, onOpenAlbum)
     expect(api.list).toHaveBeenLastCalledWith({ limit: 50, offset: 0, filter: { keyword: '' } })
     expect(document.querySelector(`[aria-label="${album.title} 파일 보기"]`)).toBeNull()
     await clickButton('봄 파일 보기')
@@ -101,6 +107,10 @@ it('adds unique files across folders to the open album and disables all existing
     expect(p.onClear).not.toHaveBeenCalled()
     expect(document.querySelector('#album-manager-title')!.textContent).toBe('앨범 편집')
     expect(api.get).toHaveBeenLastCalledWith({ mediaId: 9, fileLimit: 50, fileOffset: 0 })
+    expect(document.querySelector('dialog [role=status]')?.textContent).toContain('3개 추가')
+    await clickButton('앨범 열기')
+    expect(onOpenAlbum).toHaveBeenCalledExactlyOnceWith(9)
+    expect(document.querySelector('dialog')).toBeNull()
 })
 it('uses infinite scrolling for both library groups and source files without overlapping requests', async () => {
     api.list.mockResolvedValue(ok({ data: [album, folder(10, '봄')], hasNextPage: true }))

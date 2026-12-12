@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/Dev-Wonjoon/Asterodia/internal/database"
@@ -56,6 +57,48 @@ INSERT INTO media_file(id,media_id,file_key,storage_kind,filepath,title,relative
 	page := albumObject(t, catalog.ExploreAlbum(t.Context(), media.ExploreAlbumRequest{MediaID: albumID, Filter: media.Filter{Tags: []string{"앨범메타"}}}))
 	if page["total"] != int64(4) {
 		t.Fatal("explicit album tag filter changed", page)
+	}
+}
+
+func TestAlbumExplorerDefaultsToSavedAlbumOrder(t *testing.T) {
+	root := migrationRoot(t)
+	db := latestDB(t, filepath.Join(root, "explorer-order.db"))
+	catalog := media.NewService(db)
+	ctx := t.Context()
+	for index, title := range []string{"Alpha", "Bravo", "Charlie", "Delta"} {
+		id := int64(index + 1)
+		addModernMedia(t, db, id, fmt.Sprintf("https://example.test/%d", id), title, filepath.Join(root, title+".mp4"), title)
+		execDB(t, db, "UPDATE media_file SET title=? WHERE id=?", title, id)
+	}
+	album := albumObject(t, catalog.SaveAlbum(ctx, media.AlbumRequest{Title: albumTitle("Album"), AddFileIDs: []int64{1}}))
+	id := album["id"].(int64)
+	albumObject(t, catalog.SaveAlbum(ctx, media.AlbumRequest{AlbumID: id, ExpectedRevision: album["revision"].(int64), AddFileIDs: []int64{3, 2}}))
+	albumObject(t, catalog.SaveAlbum(ctx, media.AlbumRequest{Title: albumTitle("Child"), ParentID: &id, AddFileIDs: []int64{3, 4}}))
+	for _, test := range []struct {
+		request media.ExploreAlbumRequest
+		want    []int64
+	}{
+		{media.ExploreAlbumRequest{}, []int64{3, 2, 1}},
+		{media.ExploreAlbumRequest{Sort: "albumOrder", Limit: 1, Offset: 1}, []int64{3}},
+		{media.ExploreAlbumRequest{Sort: "albumOrder", Descending: true}, []int64{1, 2, 3}},
+		{media.ExploreAlbumRequest{Sort: "name"}, []int64{1, 2, 3}},
+		{media.ExploreAlbumRequest{Recursive: true}, []int64{3, 2, 1, 4}},
+	} {
+		test.request.MediaID = id
+		page := albumObject(t, catalog.ExploreAlbum(ctx, test.request))
+		entries := page["data"].([]media.Object)
+		if test.request.Offset == 0 && (len(entries) == 0 || entries[0]["kind"] != "album") {
+			t.Fatalf("request %+v: expected a subalbum first, got %v", test.request, entries)
+		}
+		var got []int64
+		for _, entry := range entries {
+			if entry["kind"] == "file" {
+				got = append(got, entry["file"].(media.Object)["id"].(int64))
+			}
+		}
+		if !slices.Equal(got, test.want) {
+			t.Fatalf("request %+v: file order = %v, want %v", test.request, got, test.want)
+		}
 	}
 }
 

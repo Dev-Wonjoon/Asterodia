@@ -10,7 +10,7 @@ export interface ExplorerPreferences { mode: ExplorerMode; iconSize: number; sor
 export interface ExplorerSnapshot { scrollTop: number; selected: string[]; count: number; filter: MediaFilter; recursive: boolean; focused?: string }
 export const entryKey = (entry: AlbumEntry) => entry.kind === 'album' ? 'album:' + entry.album.id : 'file:' + entry.file.id
 export const entryTitle = (entry: AlbumEntry) => entry.kind === 'album' ? entry.album.title : entry.title
-const defaults = (): ExplorerPreferences => ({ mode: 'icons', iconSize: 160, sort: 'name', descending: false, columns: ['kind', 'size', 'date', 'duration'], preview: false })
+const defaults = (): ExplorerPreferences => ({ mode: 'icons', iconSize: 160, sort: 'albumOrder', descending: false, columns: ['kind', 'size', 'date', 'duration'], preview: false })
 export function readExplorerPreferences(id: number): ExplorerPreferences {
     const value = defaults()
     try {
@@ -18,7 +18,7 @@ export function readExplorerPreferences(id: number): ExplorerPreferences {
         if (!saved) return value
         if (['icons', 'list', 'details'].includes(saved.mode)) value.mode = saved.mode
         if (typeof saved.iconSize === 'number' && Number.isFinite(saved.iconSize)) value.iconSize = Math.max(80, Math.min(240, saved.iconSize))
-        if (['name', 'kind', 'size', 'date', 'duration'].includes(saved.sort)) value.sort = saved.sort
+        if (['albumOrder', 'name', 'kind', 'size', 'date', 'duration'].includes(saved.sort)) value.sort = saved.sort
         if (typeof saved.descending === 'boolean') value.descending = saved.descending
         if (typeof saved.preview === 'boolean') value.preview = saved.preview
         if (Array.isArray(saved.columns)) value.columns = [...new Set<ExplorerColumn>(saved.columns.filter((key: ExplorerColumn) => ['kind', 'size', 'date', 'duration'].includes(key)))]
