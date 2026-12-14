@@ -22,6 +22,38 @@ type AnimationQuality struct {
 	Dither     string `json:"dither,omitempty"`
 	WebPPreset string `json:"webpPreset,omitempty"`
 }
+type AnimationColor struct {
+	Brightness int `json:"brightness"`
+	Saturation int `json:"saturation"`
+}
+
+func (c *AnimationColor) Validate() error {
+	if c != nil && (c.Brightness < -100 || c.Brightness > 100 || c.Saturation < 0 || c.Saturation > 200) {
+		return fmt.Errorf("명도는 -100~100, 채도는 0~200으로 지정하세요")
+	}
+	return nil
+}
+
+func (c *AnimationColor) filter() string {
+	if c == nil {
+		return ""
+	}
+	var filters []string
+	if c.Saturation != 100 {
+		// Match the sRGB saturation matrix used in the CSS preview.
+		saturation := float64(c.Saturation) / 100
+		gray := 1 - saturation
+		r, g, b := 0.213*gray, 0.715*gray, 0.072*gray
+		filters = append(filters, fmt.Sprintf("colorchannelmixer=rr=%.6f:rg=%.6f:rb=%.6f:gr=%.6f:gg=%.6f:gb=%.6f:br=%.6f:bg=%.6f:bb=%.6f",
+			r+saturation, g, b, r, g+saturation, b, r, g, b+saturation))
+	}
+	if c.Brightness != 0 {
+		gain := float64(100+c.Brightness) / 100
+		filters = append(filters, fmt.Sprintf("colorchannelmixer=rr=%.2f:gg=%.2f:bb=%.2f", gain, gain, gain))
+	}
+	return strings.Join(filters, ",")
+}
+
 type FrameRange struct {
 	First int `json:"first"`
 	Last  int `json:"last"`
@@ -33,6 +65,7 @@ type AnimationRequest struct {
 	Crop            EditCrop
 	Format          string
 	Quality         AnimationQuality
+	Color           *AnimationColor
 	// NewSkip is recreated for each palette/encoding pass and advances in order.
 	NewSkip         func() func(int) (bool, error)
 	ExpectedFrames  int
@@ -280,6 +313,10 @@ func (e VideoEditor) Animation(ctx context.Context, req AnimationRequest, destin
 	if err != nil {
 		return err
 	}
+	if err = req.Color.Validate(); err != nil {
+		return err
+	}
+	colorFilter := req.Color.filter()
 	dir := filepath.Dir(destination)
 	customTiming := len(req.OutputDelays) != 0
 	exactTiming := customTiming || req.NativeGIF || req.NativeVideo || req.NativeWebP
@@ -299,7 +336,7 @@ func (e VideoEditor) Animation(ctx context.Context, req AnimationRequest, destin
 	}
 	if req.Format == "webp" {
 		if exactTiming {
-			return e.gifWebP(ctx, req, destination, q, progress)
+			return e.gifWebP(ctx, req, destination, q, colorFilter, progress)
 		}
 		level := 4
 		if q.Effort == "fast" {
@@ -319,6 +356,9 @@ func (e VideoEditor) Animation(ctx context.Context, req AnimationRequest, destin
 			pixelFormat = "bgra"
 		}
 		args := []string{"-c:v", "libwebp_anim"}
+		if colorFilter != "" {
+			args = append(args, "-vf", colorFilter)
+		}
 		if q.WebPPreset != "" {
 			args = append(args, "-preset", q.WebPPreset)
 		}
@@ -340,7 +380,13 @@ func (e VideoEditor) Animation(ctx context.Context, req AnimationRequest, destin
 	if req.NativeGIF || req.NativeWebP {
 		transparent = 1
 	}
-	first := []string{"-vf", fmt.Sprintf("palettegen=max_colors=%d:reserve_transparent=%d", colors, transparent), "-frames:v", "1", "-update", "1", "-threads", "2", palette}
+	paletteFilter := fmt.Sprintf("palettegen=max_colors=%d:reserve_transparent=%d", colors, transparent)
+	paletteInput := "[0:v]"
+	if colorFilter != "" {
+		paletteFilter = colorFilter + "," + paletteFilter
+		paletteInput += colorFilter + "[adjusted];[adjusted]"
+	}
+	first := []string{"-vf", paletteFilter, "-frames:v", "1", "-update", "1", "-threads", "2", palette}
 	if err = e.animationPass(ctx, req, dir, first, func(p int) {
 		if progress != nil {
 			progress(p * 30 / 100)
@@ -363,10 +409,11 @@ func (e VideoEditor) Animation(ctx context.Context, req AnimationRequest, destin
 	if q.Dither == "bayer" {
 		dither = "bayer:bayer_scale=3"
 	}
-	second := []string{"-i", palette, "-filter_complex", "[0:v][1:v]paletteuse=dither=" + dither, "-loop", "0", "-gifflags", "-offsetting", "-threads", "2", destination}
+	second := []string{"-i", palette, "-filter_complex", paletteInput + "[1:v]paletteuse=dither=" + dither}
 	if exactTiming {
-		second = []string{"-i", palette, "-filter_complex", "[0:v][1:v]paletteuse=dither=" + dither, "-fps_mode", "passthrough", "-enc_time_base", "1:100", "-frames:v", strconv.Itoa(req.ExpectedFrames), "-final_delay", strconv.Itoa(lastDelay), "-loop", "0", "-gifflags", "-offsetting", "-threads", "2", destination}
+		second = append(second, "-fps_mode", "passthrough", "-enc_time_base", "1:100", "-frames:v", strconv.Itoa(req.ExpectedFrames), "-final_delay", strconv.Itoa(lastDelay))
 	}
+	second = append(second, "-loop", "0", "-gifflags", "-offsetting", "-threads", "2", destination)
 	err = e.animationPass(ctx, req, dir, second, func(p int) {
 		if progress != nil {
 			progress(30 + p*70/100)

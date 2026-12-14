@@ -311,6 +311,16 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) api.Result {
 	if err := normalizeOutput(&req); err != nil {
 		return invalid(err.Error())
 	}
+	if err := req.Color.Validate(); err != nil {
+		return invalid(err.Error())
+	}
+	if req.Color != nil {
+		if req.Color.Brightness == 0 && req.Color.Saturation == 100 {
+			req.Color = nil
+		} else if req.Kind == "trim" {
+			return invalid("명도와 채도는 GIF 또는 WebP 출력에서 지정하세요")
+		}
+	}
 	// Canonical ordering makes retries independent of selection order.
 	req.Deleted = append([]int{}, req.Deleted...)
 	sort.Ints(req.Deleted)

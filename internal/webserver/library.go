@@ -15,7 +15,7 @@ func publicSummary(row map[string]any) map[string]any {
 	result := map[string]any{"id": row["id"], "title": row["title"], "isUserAlbum": row["isUserAlbum"], "fileCount": row["fileCount"], "createdAt": row["createdAt"], "sourceKind": row["sourceKind"], "isFavorite": row["isFavorite"], "revision": row["revision"], "cover": nil}
 	result["extension"] = row["extension"]
 	if cover, ok := row["cover"].(map[string]any); ok {
-		result["cover"] = map[string]any{"fileId": cover["fileId"], "kind": cover["kind"]}
+		result["cover"] = map[string]any{"fileId": cover["fileId"], "kind": cover["kind"], "detectedFormat": cover["detectedFormat"]}
 	}
 	if file, ok := row["galleryFile"].(map[string]any); ok {
 		result["galleryFile"] = publicFile(file)

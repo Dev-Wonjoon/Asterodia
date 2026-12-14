@@ -126,7 +126,7 @@ func (s *Service) render(ctx context.Context, id string) (err error) {
 			}
 		}
 		count, expectedDuration = len(timeline.Delays), timeline.Duration()
-		request := engine.AnimationRequest{Source: path, Start: start, End: end, FPS: 1000, FrameCount: count, ExpectedFrames: count, Crop: j.Options.Crop, Format: j.Options.Kind, Quality: j.Options.Quality, NativeVideo: true, DelayRate: timeline.Rate(), Delays: timeline.Delays, Duration: expectedDuration}
+		request := engine.AnimationRequest{Source: path, Start: start, End: end, FPS: 1000, FrameCount: count, ExpectedFrames: count, Crop: j.Options.Crop, Format: j.Options.Kind, Quality: j.Options.Quality, Color: j.Options.Color, NativeVideo: true, DelayRate: timeline.Rate(), Delays: timeline.Delays, Duration: expectedDuration}
 		err = s.editor.Animation(ctx, request, staged, s.progress("media_edit_job", id, 0, 88))
 	} else if j.Options.Kind != "trim" {
 		first, end, expected, factory, planErr := s.framePlan(v, j.Options)
@@ -143,7 +143,7 @@ func (s *Service) render(ctx context.Context, id string) (err error) {
 			}
 			defer pin.Close()
 		}
-		request := engine.AnimationRequest{Source: sourcePath, Start: v.Options.Start, End: v.Options.End, FPS: v.Options.FPS, FrameCount: end, FirstFrame: first, ExpectedFrames: expected, Crop: j.Options.Crop, Format: j.Options.Kind, Quality: j.Options.Quality, NewSkip: factory, PictureSequence: v.RenderVersion == 1}
+		request := engine.AnimationRequest{Source: sourcePath, Start: v.Options.Start, End: v.Options.End, FPS: v.Options.FPS, FrameCount: end, FirstFrame: first, ExpectedFrames: expected, Crop: j.Options.Crop, Format: j.Options.Kind, Quality: j.Options.Quality, Color: j.Options.Color, NewSkip: factory, PictureSequence: v.RenderVersion == 1}
 		request.NativeGIF = v.Options.NativeGIF
 		request.NativeWebP = v.Options.NativeWebP
 		request.NativeVideo = v.Options.NativeVideo

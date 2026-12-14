@@ -427,6 +427,32 @@ it('opens the animation editor directly from the card film icon',async()=>{
  expect(document.querySelector('[aria-label="편집 테스트 창"]')).not.toBeNull()
  expect(mocks.mountEditor.mock.lastCall![1].file.id).toBe(11)
 })
+it.each([
+ { storageKind: 'external_reference', extension: 'GIF', detectedFormat: null, format: 'gif' },
+ { storageKind: 'app_managed', extension: 'WEBP', detectedFormat: 'webp', format: 'webp' },
+])('edits a single $storageKind animation directly from its card', async ({ storageKind, extension, detectedFormat, format }) => {
+ setup();const {file,result}=singleVideo()
+ const animation={...file,kind:'image',detectedFormat,extension,storageKind,filepath:`C:/fixture/animation.${format}`}
+ Object.assign(mocks.state.list.page.data[0],{sourceKind:'local',extension,cover:{fileId:animation.id,path:'C:/fixture/thumb.jpg',kind:'image',detectedFormat}})
+ mocks.mediaGet.mockResolvedValue({ok:true,data:{...result.data,files:{...result.data.files,data:[animation]}}})
+ await mount(h(GalleryPage))
+ await clickButton('게시글 1 GIF·WebP 편집')
+ expect(mocks.mediaGet).toHaveBeenCalledExactlyOnceWith({mediaId:1,fileLimit:1,fileOffset:0})
+ expect(mocks.mountEditor.mock.lastCall![1].file).toMatchObject({id:animation.id,kind:'image',detectedFormat:format})
+})
+it('replaces the current editor when opening a finished animation for another edit', async () => {
+ setup();singleVideo();await mount(h(GalleryPage))
+ await clickButton('게시글 1 GIF, WebP로 만들기')
+ const result={id:55,title:'저장한 움짤',kind:'image',detectedFormat:'webp'}
+ const firstEditor=mocks.mountEditor.mock.lastCall![1]
+ await act(async()=>firstEditor.onEditResult(result))
+ await act(async()=>firstEditor.onClose())
+ expect(mocks.destroyEditor).toHaveBeenCalledOnce()
+ expect(mocks.mountEditor.mock.lastCall![1].file).toEqual(result)
+ expect(document.querySelectorAll('[aria-label="편집 테스트 창"]')).toHaveLength(1)
+ await clickButton('테스트 편집기 닫기')
+ expect(document.querySelector('[aria-label="편집 테스트 창"]')).toBeNull()
+})
 it('places pinned cards ahead of active downloads in the same scrolling grid',async()=>{
  setup();Object.assign(mocks.state.list.page.data[0],{isPinned:true,galleryPinned:true})
  downloads.activeJobs=[{id:'queued',title:'새 영상',state:'pending',phase:'queued',downloadedBytes:0,revision:1}]
@@ -527,14 +553,14 @@ it.each(['changed','closed'])('ignores a pending video response after its target
  setup();const {result}=singleVideo(),pending=deferred<typeof result>()
  mocks.mediaGet.mockReturnValueOnce(pending.promise)
  const stop=await mount(h(GalleryPage));await clickButton('게시글 1 더보기');await clickButton('GIF, WebP로 만들기')
- expect(document.querySelector('[role=status]')?.textContent).toBe('동영상 불러오는 중…')
+ expect(document.querySelector('[role=status]')?.textContent).toBe('편집할 파일 불러오는 중…')
  await clickButton('메뉴')
  expect([...document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find(item=>item.textContent==='GIF, WebP로 만들기')?.disabled).toBe(true)
  if(change==='closed')await stop()
  else mocks.state.list.page.data[0]={...mocks.state.list.page.data[0],revision:5}
  await act(async()=>pending.resolve(result))
  expect(mocks.mountEditor).not.toHaveBeenCalled()
- expect(document.body.textContent).not.toContain('동영상 불러오는 중…')
+ expect(document.body.textContent).not.toContain('편집할 파일 불러오는 중…')
 })
 it('hides the completed gallery footer while preserving loading and retry feedback',async()=>{
  setup();const stop=await mount(h(GalleryPage))

@@ -12,10 +12,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/Dev-Wonjoon/Asterodia/internal/engine"
+	"github.com/Dev-Wonjoon/Asterodia/internal/localimport"
+	"github.com/Dev-Wonjoon/Asterodia/internal/media"
 	"github.com/Dev-Wonjoon/Asterodia/internal/mediaedit"
 	"github.com/google/uuid"
 )
@@ -62,6 +65,98 @@ func TestWebPInputPreservesTimingCropAndTransparency(t *testing.T) {
 	}
 	if !bytes.Equal(original, readFile(t, f.source)) {
 		t.Fatal("source WebP modified")
+	}
+}
+
+func TestReeditAnimationImportedFromFolder(t *testing.T) {
+	f := gifFixture(t)
+	ctx := t.Context()
+	crop := engine.EditCrop{Width: 160, Height: 120}
+	source := f.prepare(t, "gif")
+	seed := success[mediaedit.Job](t, f.service.Create(ctx, mediaedit.CreateRequest{
+		RequestID: uuid.NewString(), SessionID: source.ID, Kind: "webp", Crop: crop,
+	}))
+	f.waitJob(t, seed.ID, "completed")
+	seedPath := success[string](t, f.service.ResultPath(ctx, mediaedit.Request{ID: seed.ID}))
+	seedBytes := readFile(t, seedPath)
+	folder := filepath.Join(f.root, "imported")
+	if err := os.Mkdir(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	importedPath := filepath.Join(folder, "animation.WEBP")
+	if err := os.WriteFile(importedPath, seedBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	importer := localimport.NewService(f.db, engine.LocalInspector{}, func() (string, error) { return folder, nil }, nil)
+	t.Cleanup(importer.Close)
+	selected := success[localimport.Page](t, importer.Choose(ctx))
+	importRequest := localimport.Request{JobID: selected.Job.ID}
+	waitForImport := func(want, active string) localimport.Page {
+		t.Helper()
+		for until := time.Now().Add(15 * time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+			page := success[localimport.Page](t, importer.Get(ctx, importRequest))
+			if page.Job.State == want {
+				return page
+			}
+			if page.Job.State != active {
+				t.Fatalf("folder import stopped in %s: %+v", page.Job.State, page.Job.Counts)
+			}
+		}
+		t.Fatalf("folder import did not reach %s", want)
+		return localimport.Page{}
+	}
+	waitForImport("ready", "scanning")
+	if result := importer.Run(ctx, importRequest); !result.OK {
+		t.Fatal(result.Error)
+	}
+	if page := waitForImport("completed", "running"); page.Job.Counts.Added != 1 {
+		t.Fatalf("folder import added %+v", page.Job.Counts)
+	}
+	var storageKind, format string
+	if err := f.db.QueryRow(`SELECT id,storage_kind,detected_format FROM media_file WHERE filepath=?`, importedPath).Scan(&f.fileID, &storageKind, &format); err != nil {
+		t.Fatal(err)
+	}
+	if storageKind != "external_reference" || format != "webp" {
+		t.Fatalf("unexpected imported file: %s %s", storageKind, format)
+	}
+	gallery := success[media.Object](t, media.NewService(f.db).List(ctx, media.ListRequest{}))
+	var importedCover media.Object
+	for _, row := range gallery["data"].([]media.Object) {
+		if cover, ok := row["cover"].(media.Object); ok && cover["fileId"] == f.fileID {
+			importedCover = cover
+			break
+		}
+	}
+	if importedCover["detectedFormat"] != "webp" {
+		t.Fatalf("gallery lost the imported cover format: %+v", importedCover)
+	}
+	imported := prepareWholeVideo(t, f, "webp")
+	gifJob := success[mediaedit.Job](t, f.service.Create(ctx, mediaedit.CreateRequest{
+		RequestID: uuid.NewString(), SessionID: imported.ID, Kind: "gif", Crop: crop,
+		FrameDurationMS: 225, FrameDurations: map[int]int{1: 335},
+	}))
+	gifJob = f.waitJob(t, gifJob.ID, "completed")
+	if gifJob.ResultFileID == nil || *gifJob.ResultFileID == f.fileID {
+		t.Fatal("the GIF edit did not register a new file")
+	}
+	gifPath := success[string](t, f.service.ResultPath(ctx, mediaedit.Request{ID: gifJob.ID}))
+	gifBytes := readFile(t, gifPath)
+	f.fileID = *gifJob.ResultFileID
+	reopened := prepareWholeVideo(t, f, "gif")
+	if !reopened.Options.NativeGIF || reopened.FrameCount != 6 || math.Abs(reopened.Options.End-1.49) > .001 {
+		t.Fatalf("the saved GIF did not reopen with its edited timing: %+v", reopened)
+	}
+	webpJob := success[mediaedit.Job](t, f.service.Create(ctx, mediaedit.CreateRequest{
+		RequestID: uuid.NewString(), SessionID: reopened.ID, Kind: "webp", Crop: crop,
+	}))
+	webpJob = f.waitJob(t, webpJob.ID, "completed")
+	webpPath := success[string](t, f.service.ResultPath(ctx, mediaedit.Request{ID: webpJob.ID}))
+	timeline, err := engine.ReadWebPTimeline(ctx, webpPath)
+	if err != nil || !slices.Equal(timeline.Delays, []int{230, 340, 230, 230, 230, 230}) {
+		t.Fatalf("second export changed frame timing: %+v, %v", timeline, err)
+	}
+	if !bytes.Equal(seedBytes, readFile(t, importedPath)) || !bytes.Equal(gifBytes, readFile(t, gifPath)) {
+		t.Fatal("editing modified one of the input files")
 	}
 }
 

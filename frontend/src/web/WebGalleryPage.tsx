@@ -1,4 +1,4 @@
-import { canEditMedia } from '../features/mediaedit/canEditMedia'
+import { canEditMedia, galleryEditCandidate } from '../features/mediaedit/canEditMedia'
 import { BatchConvertPanel } from '../features/mediaedit/BatchConvertPanel'
 import type { MoveSelection } from '@contracts/file-move-api'
 import { translateError, translateMessage, translate, useLanguage } from '@renderer/shared/i18n'
@@ -99,6 +99,7 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
     const beginExpansionMotion = useGalleryExpansionMotion(grid, root, list.page.data, list.refreshing, filterKey)
     async function openEditor(media?: MediaSummaryDto, target?: MediaFileDto) {
         if (!editEnabled || editBusy) return
+        if (media && !target && !canEditMedia(galleryEditCandidate(media))) return
         const own = ++serial.current
         setError(''); setEditBusy(true)
         try {
@@ -107,11 +108,11 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
                 const result = await getApi().media.get({ mediaId: media.id, fileOffset: 0, fileLimit: 1 })
                 if (!result.ok) throw new Error(translateError(result.error))
                 if (own !== serial.current) return
-                if (result.data.revision !== media.revision || result.data.fileCount !== 1 || result.data.files.data[0]?.id !== media.cover?.fileId) throw new Error(translate("common.theMediaHasChangedRefreshAndReopenIt"))
                 file = result.data.files.data[0]
+                if (result.data.revision !== media.revision || result.data.fileCount !== 1 || !file || file.id !== media.cover?.fileId || !canEditMedia(file)) throw new Error(translate("common.theMediaHasChangedRefreshAndReopenIt"))
             }
             if (own === serial.current && (!file || canEditMedia(file))) editor.current?.open(file)
-        } catch (failure) { if (own === serial.current) setError(failure instanceof Error ? failure.message : translate("gallery.couldNotLoadTheVideo")) }
+        } catch (failure) { if (own === serial.current) setError(failure instanceof Error ? failure.message : translate('gallery.couldNotLoadFileForEditing')) }
         finally { if (own === serial.current) setEditBusy(false) }
     }
     const busy = list.refreshing || list.status === 'loading'
@@ -140,7 +141,7 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
                     {detail.data.files.data.map(file => <section key={file.id} className="space-y-2 rounded-xl border border-[var(--border-line)] p-3">
                         <p className="break-words text-sm">{file.title || translate("gallery.file", { fileId: file.id })}</p>
                         <button type="button" className={button} onClick={() => openViewer(detail.data!, file.id)}>{translate("viewer.open")}</button>
-                        {editEnabled && (canEditMedia(file)) && <button type="button" className={button} disabled={editBusy} onClick={() => void openEditor(undefined, file)}>{translate("gallery.editor.createAnimation")}</button>}
+                        {editEnabled && canEditMedia(file) && <button type="button" className={button} disabled={editBusy} onClick={() => void openEditor(undefined, file)}>{translate(file.kind === 'image' ? 'editor.editAnimation' : 'gallery.editor.createAnimation')}</button>}
                     </section>)}
                     <nav aria-label={translate("common.filePage")} className="flex gap-2"><button type="button" className={button} disabled={detail.offset === 0 || detail.status === 'loading'} onClick={() => void store.loadDetail(Math.max(0, detail.offset - 24))}>{translate("gallery.previousFiles")}</button><button type="button" className={button} disabled={!detail.data.files.hasNextPage || detail.status === 'loading'} onClick={() => void store.loadDetail(detail.offset + 24)}>{translate("gallery.nextFiles")}</button></nav>
                 </>}
@@ -159,7 +160,7 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
                     <GalleryOrderMenu sort={sort} descending={descending} onSort={selectSort} onDescending={value => update({ descending: value })} />
                 </div>
                 <WebContentFilters visibility={visibility} disabled={busy || viewer !== null} />
-                {(list.status === 'loading' || editBusy) && <p role="status" className="text-sm text-[var(--text-muted)]">{editBusy ? translate("gallery.loadingVideo") : translate("common.loadingCollections")}</p>}
+                {(list.status === 'loading' || editBusy) && <p role="status" className="text-sm text-[var(--text-muted)]">{translate(editBusy ? 'gallery.loadingFileForEditing' : 'common.loadingCollections')}</p>}
                 {(error || list.error) && <p role="alert">{translateMessage(error) || translateError(list.error)}</p>}
                 {list.status === 'ready' && !list.page.total && <p className="py-16 text-center text-[var(--text-muted)]">{emptyMessage}</p>}
                 <div className="relative isolate">
@@ -168,6 +169,7 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
                     {virtual.indices.map(index => {
                         const media = list.page.data[index]
                         const readyCover = readyCovers.get(media.id)
+                        const editCandidate = galleryEditCandidate(media)
                         return <div key={galleryDisplayKey(media)} data-gallery-key={galleryDisplayKey(media)} {...thumbnailPriorityTarget(media)} style={virtual.slotStyle(index)}><GalleryCard
                         media={media} details={details} active={detail.mediaId === media.id} disabled={busy} viewDisabled={busy}
                         selectionKey={media.galleryFile ? `file:${media.galleryFile.id}` : `media:${media.id}`}
@@ -193,7 +195,8 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
                             onView={media.fileCount ? () => openViewer(media) : undefined} onDetails={() => void store.openDetail(media.id, media.galleryFileOffset)}
                             onToggleFiles={media.fileCount > 1 || media.galleryFile ? event => toggle(media, event.currentTarget) : undefined}
                             filesLabel={`${media.isUserAlbum ? translate("gallery.album") : translate("media.file")} ${media.galleryFile ? translate("gallery.collapse") : translate("gallery.expand")}`} filesExpanded={!!media.galleryFile}
-                            editorDisabled={editBusy} onCreateAnimation={editEnabled && (media.galleryFile ? canEditMedia(media.galleryFile) : media.fileCount === 1 && media.cover?.kind === 'video') ? () => void openEditor(media) : undefined} />
+                            editorDisabled={editBusy} onCreateAnimation={editEnabled && canEditMedia(editCandidate) ? () => void openEditor(media) : undefined}
+                            animationEditorLabel={editCandidate?.kind === 'image' ? translate('editor.editAnimation') : undefined} />
                     </GalleryCard></div>})}
                 </div>
                 </div>

@@ -14,7 +14,7 @@ import (
 // Encode frames individually in one FFmpeg process. The streaming muxer
 // retains exact timing and full-canvas alpha, including transparent GIFs
 // whose frames update only a small rectangle. No full-frame image cache is made.
-func (e VideoEditor) gifWebP(ctx context.Context, req AnimationRequest, destination string, q AnimationQuality, progress func(int)) error {
+func (e VideoEditor) gifWebP(ctx context.Context, req AnimationRequest, destination string, q AnimationQuality, colorFilter string, progress func(int)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	reader, writer := io.Pipe()
@@ -41,6 +41,9 @@ func (e VideoEditor) gifWebP(ctx context.Context, req AnimationRequest, destinat
 		level = 6
 	}
 	args := []string{"-c:v", "libwebp"}
+	if colorFilter != "" {
+		args = append(args, "-vf", colorFilter)
+	}
 	if q.WebPPreset != "" {
 		args = append(args, "-preset", q.WebPPreset)
 	}
