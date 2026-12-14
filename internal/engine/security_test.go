@@ -29,10 +29,17 @@ func TestEngineIntegrityRejectsChangedFilesBeforeExecution(t *testing.T) {
 	if err := verifyEngineDigest(path, digest); err != nil {
 		t.Fatal(err)
 	}
+	newDigest := strings.Repeat("0", 64)
+	if err := verifyEngineDigest(path, newDigest, digest); err != nil {
+		t.Fatalf("previously verified binary rejected: %v", err)
+	}
+	if verifyEngineDigest(path, newDigest) == nil {
+		t.Fatal("previous binary accepted without an explicit previous digest")
+	}
 	if err := os.WriteFile(path, []byte("MZtampered"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if verifyEngineDigest(path, digest) == nil {
+	if verifyEngineDigest(path, newDigest, digest) == nil {
 		t.Fatal("tampered binary accepted")
 	}
 	for name, pin := range enginePins {

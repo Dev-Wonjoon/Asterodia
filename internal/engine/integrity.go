@@ -7,11 +7,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 )
 
 type enginePin struct{ URL, ArchiveSHA, BinarySHA string }
+
+// BtbN retains the last build of each month longer than ordinary daily builds.
+const ffmpegArchiveURL = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-N-129410-g7deb6639f9-win64-gpl.zip"
+const ffmpegArchiveSHA = "18fbb8bf7aea6afd9defd850778e71f5944131b7cab49f5e32931fe8826a3822"
 
 // Bootstrap digests are fixed in the app. Independent engine updates retain
 // official checksums in their installation receipts instead of changing pins.
@@ -19,8 +24,8 @@ type enginePin struct{ URL, ArchiveSHA, BinarySHA string }
 var enginePins = map[string]enginePin{
 	"yt-dlp":      {"https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.exe", "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d", "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d"},
 	"gallery-dl":  {"https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.20/gallery-dl.exe", "e14e498e0d95a216b3019b4f899d813ebb322868052f4f0ecfa3a0600deb84b0", "e14e498e0d95a216b3019b4f899d813ebb322868052f4f0ecfa3a0600deb84b0"},
-	"ffmpeg":      {"https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-24-12-41/ffmpeg-N-129267-g9ec5cf1aac-win64-gpl.zip", "32cbd8dbacb8ab625f33799a12ca500ba3ef6161a8f9989d158fde9c4d0a71d7", "60040c633742e8c0d3b697ab5e86ad804ec5ca1b287e1851aa2a9684c612d216"},
-	"ffprobe":     {"https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-24-12-41/ffmpeg-N-129267-g9ec5cf1aac-win64-gpl.zip", "32cbd8dbacb8ab625f33799a12ca500ba3ef6161a8f9989d158fde9c4d0a71d7", "2136f4e6de45e53c5d3c05b1e3eed2a8376e62a6d3597604dd9a18bfcfd59d53"},
+	"ffmpeg":      {ffmpegArchiveURL, ffmpegArchiveSHA, "2e15e00fc48f58ecf6951fb5f0353b5b11d9db3debfbdf8033d4f54a4e9d9dee"},
+	"ffprobe":     {ffmpegArchiveURL, ffmpegArchiveSHA, "3ffd1982d81f7dd2bf1644fb9b7a69f5c956ba9a74cf9c54ba386470b18e27c6"},
 	"imagemagick": {"https://github.com/ImageMagick/ImageMagick/releases/download/7.1.2-34/ImageMagick-7.1.2-34-portable-Q16-x64.7z", "52cc6a441c7884f5ff4274b410c9b90c4b7d54245dcdf4d32988bb4e4df4e5d1", "1232979c05fa7c4bd28a7a1d0101568b10afeb0c31b8a04414a463b4c0e007d0"},
 }
 
@@ -48,7 +53,7 @@ func ConfigureIntegrityRoot(path string) {
 	integrityRoot.path = filepath.Clean(path)
 }
 
-func verifyEngineDigest(path, digest string) error {
+func verifyEngineDigest(path, digest string, previousDigests ...string) error {
 	if len(digest) != 64 {
 		return fmt.Errorf("엔진 무결성 정보가 없습니다")
 	}
@@ -72,7 +77,8 @@ func verifyEngineDigest(path, digest string) error {
 	if _, err = io.Copy(h, f); err != nil {
 		return err
 	}
-	if hex.EncodeToString(h.Sum(nil)) != digest {
+	actual := hex.EncodeToString(h.Sum(nil))
+	if actual != digest && !slices.Contains(previousDigests, actual) {
 		return fmt.Errorf("엔진 SHA-256 검증에 실패했습니다. 설정에서 다시 설치하세요")
 	}
 	return nil
@@ -116,12 +122,18 @@ func verifyManagedExecutable(path string) error {
 }
 
 func verifyInstalledEngine(root, name, path string) error {
-	if name == "yt-dlp" || name == "gallery-dl" {
+	switch name {
+	case "yt-dlp", "gallery-dl":
 		build, err := activeEngineBuild(root, name)
 		if err != nil {
 			return err
 		}
 		return verifyEngineDigest(path, build.SHA256)
+	case "ffmpeg":
+		// Accept the previous bootstrap only for an already installed executable.
+		return verifyEngineDigest(path, enginePins[name].BinarySHA, "60040c633742e8c0d3b697ab5e86ad804ec5ca1b287e1851aa2a9684c612d216")
+	case "ffprobe":
+		return verifyEngineDigest(path, enginePins[name].BinarySHA, "2136f4e6de45e53c5d3c05b1e3eed2a8376e62a6d3597604dd9a18bfcfd59d53")
 	}
 	return verifyEngineDigest(path, enginePins[name].BinarySHA)
 }

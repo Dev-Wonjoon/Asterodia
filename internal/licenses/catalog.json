@@ -10,11 +10,11 @@
     "frontend/public/bg-desktop.jpg": "4c94788acb1ad9c75feebc0b832cfba2720c6edc12ed32620238ab1c52299e5e",
     "frontend/public/bg-mobile.jpg": "ca4d8da7f4e44cf8d23662fe6e9f3bfe12eb24651b7069cce1df04bb7dc33847",
     "internal/engine/manager.go": "9390e7bfde8e3c03479627bd5e27ea57160d0e019af7a6dff97f26ece814fd1b",
-    "internal/engine/integrity.go": "05d3f757435cae17872121a9f7d6425b1165fa479f1cd6c1def8398b79307c73",
+    "internal/engine/integrity.go": "073b1a3a5dd8f1ed625a4a11a114864c847f549bebd26be24de0256ec2a975d1",
     "internal/engine/imagemagick_runtime.go": "2dac5c0d51838c02321f6a5e373e0b6b3a42dc082ed6357a1b65a174243f2dd4",
     "tools/generate-licenses.mjs": "424760970b913900436765ac3de9a814d98c16bca66f74aba29e9d49e4d45836",
     "internal/licenses/upstream/provenance.json": "3977193a4e31b8b47d5f53f44f65872e4775825f75552c9514ada72a9501de01",
-    "internal/licenses/upstream/engines.json": "1a9f1753b64a382f19d58990bcc71cd180a7cd933fd91a37e32fa06ddec73438"
+    "internal/licenses/upstream/engines.json": "d905bbf50e2be6f1d7c3d07da3da6dd1a3534a2be0d2fe100ccc6e2741bd9002"
   },
   "goModules": [
     "github.com/adrg/xdg@v0.5.3",
@@ -2858,13 +2858,13 @@
       ]
     },
     {
-      "id": "FFmpeg___ffprobe__BtbN_GPL_build__autobuild-2026-11-24-12-41__N-129267-g9ec5cf1aac___win64-gpl",
+      "id": "FFmpeg___ffprobe__BtbN_GPL_build__autobuild-2026-11-30-12-45__N-129410-g7deb6639f9___win64-gpl",
       "name": "FFmpeg / ffprobe (BtbN GPL build)",
-      "version": "autobuild-2026-11-24-12-41 (N-129267-g9ec5cf1aac), win64-gpl",
+      "version": "autobuild-2026-11-30-12-45 (N-129410-g7deb6639f9), win64-gpl",
       "license": "GPL; exact build configuration governs",
       "scope": "external",
       "url": "https://ffmpeg.org/legal.html",
-      "sourceURL": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/autobuild-2026-11-24-12-41",
+      "sourceURL": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/autobuild-2026-11-30-12-45",
       "notice": "고정된 FFmpeg-Builds win64-gpl 배포본의 SHA-256을 검증합니다. GPL 버전·추가 구성 요소와 설치 디렉터리의 bin/licenses 고지는 해당 고정 배포본을 기준으로 확인하세요.",
       "documents": [
         {
