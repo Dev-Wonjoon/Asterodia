@@ -34,12 +34,19 @@ type CreateRequest struct {
 	Kind            string                  `json:"kind"`
 	Crop            engine.EditCrop         `json:"crop"`
 	Deleted         []int                   `json:"deleted"`
+	FrameDurationMS int                     `json:"frameDurationMs,omitempty"`
+	FrameDurations  map[int]int             `json:"frameDurations,omitempty"`
 	Mute            bool                    `json:"mute"`
 	Quality         engine.AnimationQuality `json:"quality"`
 	SelectionID     string                  `json:"selectionId"`
 	Preview         bool                    `json:"preview"`
 	PreviewStart    int                     `json:"previewStart"`
 }
+
+func (r CreateRequest) hasFrameTiming() bool {
+	return r.FrameDurationMS != 0 || len(r.FrameDurations) != 0
+}
+
 type Request struct {
 	ID string `json:"id"`
 }

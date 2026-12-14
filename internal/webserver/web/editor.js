@@ -221,6 +221,8 @@ export function mountRangeControl(host, { label, count, values, change, format, 
 export function mountMediaEditor(host, options) {
     const { api, file, onClose } = options;
     const sourceAnimation = file?.nativeGIF || file?.nativeWebP || file?.kind === 'image' || ['gif', 'webp'].includes(file?.detectedFormat);
+    const maxAutomaticVideoSeconds = 30;
+    const suggestedRangeSeconds = 10;
     const doc = host.ownerDocument;
     const view = doc.defaultView;
     const previousFocus = doc.activeElement;
@@ -239,7 +241,7 @@ export function mountMediaEditor(host, options) {
     bindAttribute(dialog, 'aria-label', () => translate("editor.launch"));
     host.append(dialog);
     const heading = node('header', undefined, 'sbe-heading');
-    const title = node('h2', () => (translate("editor.launch")));
+    const title = node('h2', () => file?.title ? file.title + translate('editor.edit') : translate('editor.launch'));
     heading.append(title);
     const headingActions = node('div', undefined, 'sbe-heading-actions');
     heading.append(headingActions);
@@ -377,6 +379,8 @@ export function mountMediaEditor(host, options) {
     let dead = false, busy = false, session = null, selection = new FrameRanges(), current = 0, page = 0, anchor = null;
     let frameSelectionBase = new FrameRanges(), framePointer = null, frameScroll = null, suppressFrameClick = false, frameClickTimer;
     let crop = null, appliedCrop = null, clipStart = 0, clipEnd = 0, deleted = new FrameRanges(), undo = [], redo = [], playing = false, playbackVersion = 0, playTimer, pollTimer, reading = false;
+    const maxFrameDurationMs = 0xffffff;
+    let frameDurationMs = 0, frameDurations = {};
     let lookAheadVersion = 0, aheadPage = null;
     let prepareRetry = null, createRetry = null, sessions = [], jobs = [], selectedJob = null, pointer = null, paintSerial = 0;
     const previewJobs = new Map();
@@ -443,13 +447,21 @@ export function mountMediaEditor(host, options) {
         if (!session || !crop)
             return;
         try {
-            localStorage.setItem(storageKey(), JSON.stringify({ crop, appliedCrop, clipStart, clipEnd, deleted, undo, redo }));
+            localStorage.setItem(storageKey(), JSON.stringify({ ...snapshot(), undo, redo }));
         }
         catch {
             report(translate("editor.browserStorageIsFullCouldNotSaveTheEditing"), true);
         }
     }
-    function snapshot() { return { crop: { ...crop }, appliedCrop: appliedCrop ? { ...appliedCrop } : null, clipStart, clipEnd, deleted: deleted.toJSON().map(r => ({ ...r })) }; }
+    function snapshot() { return { crop: { ...crop }, appliedCrop: appliedCrop ? { ...appliedCrop } : null, clipStart, clipEnd, deleted: deleted.toJSON().map(r => ({ ...r })), frameDurationMs, frameDurations }; }
+    function validFrameDuration(ms) { return Number.isInteger(ms) && ms >= 1 && ms <= maxFrameDurationMs; }
+    function restoreFrameTiming(value) {
+        frameDurationMs = validFrameDuration(value.frameDurationMs) ? value.frameDurationMs : 0;
+        frameDurations = Object.fromEntries(Object.entries(value.frameDurations || {}).filter(([key, ms]) => {
+            const n = Number(key);
+            return Number.isInteger(n) && n >= 0 && n < session.frameCount && String(n) === key && validFrameDuration(ms);
+        }));
+    }
     function remember(previous) {
         scheduleResources();
         undo.push(previous);
@@ -468,6 +480,7 @@ export function mountMediaEditor(host, options) {
         clipStart = clamp(value.clipStart || 0, 0, editableCount(session) - 1);
         clipEnd = clamp(value.clipEnd || editableCount(session), clipStart + 1, editableCount(session));
         deleted = validRanges(value.deleted);
+        restoreFrameTiming(value);
         if (deleted.length >= session.frameCount)
             deleted.delete(session.frameCount - 1);
         selection.clear();
@@ -496,7 +509,8 @@ export function mountMediaEditor(host, options) {
     }
     panels.edit.append(sourceSurface, setup);
     let source = null, paintedSession = null, quickCrop = false, preciseCrop = null, quickPrepareRetry = null;
-    let preciseRequest = null, preciseError = '';
+    let preciseRequest = null, preciseError = '', frameDraftBeforeTrim = null;
+    let initialFrameLoad = Boolean(file);
     const timeMode = value => value?.options.quickVideo || value?.options.kind === 'trim';
     if (file?.src && !sourceAnimation) {
         source = node('video');
@@ -517,6 +531,10 @@ export function mountMediaEditor(host, options) {
     overview.append(overviewStatus, overviewGrid);
     sourceSurface.append(overview);
     let overviewDuration = file?.duration || 0, overviewFrameCount = 0;
+    function videoDuration() {
+        const actual = source?.duration;
+        return Number.isFinite(actual) && actual > 0 ? actual : overviewDuration;
+    }
     function selectOverview(index) {
         if (dead || busy || session && (!timeMode(session) || session.fileId !== file?.id)) return;
         const duration = overviewDuration || source?.duration;
@@ -546,11 +564,16 @@ export function mountMediaEditor(host, options) {
         // Show the beginning, end and middle first; each response updates one
         // tile without waiting for all frames, a session, or an encode worker.
         for (const index of [0,11,6,3,9,1,2,4,5,7,8,10]) {
-            if (dead || session && !timeMode(session)) return;
+            if (dead || preciseRequest || session && !timeMode(session)) return;
             try {
                 const value = await unwrap(api.overview({fileId:file.id,index}));
-                if (dead || session && !timeMode(session)) return;
+                if (dead || preciseRequest || session && !timeMode(session)) return;
                 overviewDuration = value.duration; overviewFrameCount = value.frameCount;
+                if (!session && !(source.duration > 0) && !sourceRangeTouched && videoDuration() > 0) {
+                    end.value = String(videoDuration());
+                    if (maybePrepareInitialFrames()) return;
+                    sync();
+                }
                 if (!value.image?.startsWith('data:image/jpeg;base64,')) throw new Error('Invalid overview image');
                 tiles[index].image.src = value.image; tiles[index].image.hidden = false;
                 // Rebind only captions; replacing tile contents would discard images.
@@ -575,8 +598,7 @@ export function mountMediaEditor(host, options) {
         o.value = value;
         kind.append(o);
     }
-    // This detached select only holds internal mode state. Format is chosen
-    // before entering the editor, never through a dropdown in the workspace.
+    // This detached select holds the format shared by editing and export.
     const start = numeric(() => (translate("editor.startTimeSeconds")), 0, 0, file?.duration || 86400, .01);
     const end = numeric(() => (translate("editor.endTimeSeconds")), file?.duration || 3, .01, file?.duration || 86400, .01);
     const fps = numeric(() => (translate("editor.animationFps")), 10, 1, Number.MAX_SAFE_INTEGER);
@@ -589,7 +611,7 @@ export function mountMediaEditor(host, options) {
     let sourceRangeTouched = false;
     mute.type = 'checkbox';
     field(() => (translate("editor.removeVideoAudio")), mute);
-    const sourceRange = mountRangeControl(setup, { label: () => translate("editor.originalRangeSelection"), count: () => Math.max(1, Math.round((Number.isFinite(source?.duration) && source.duration > 0 ? source.duration : file?.duration || 3) * 100)), values: () => [Math.round(+start.value * 100), Math.round(+end.value * 100)], format: n => formatEditTime(n / 100), change: (a, b, side) => {
+    const sourceRange = mountRangeControl(setup, { label: () => translate("editor.originalRangeSelection"), count: () => Math.max(1, Math.round((videoDuration() || 3) * 100)), values: () => [Math.round(+start.value * 100), Math.round(+end.value * 100)], format: n => formatEditTime(n / 100), change: (a, b, side) => {
             start.value = (a / 100).toFixed(2);
             end.value = (b / 100).toFixed(2);
             sourceRangeTouched = true;
@@ -604,15 +626,18 @@ export function mountMediaEditor(host, options) {
     sourceRange.root.hidden = true;
     for (const input of [start, end])
         input.addEventListener('input', () => sourceRange.update());
+    function useQuickVideo(duration, width, height) {
+        useSession({ id: crypto.randomUUID(), localQuick: true, fileId: file.id, title: file.title || translate('media.video'), state: 'ready', width, height, frameCount: 0, progress: 100,
+            options: { fileId: file.id, quickVideo: true, fullSource: true, kind: 'gif', start: 0, end: duration, fps: 1000 } });
+    }
     source?.addEventListener('loadedmetadata', () => {
         if (Number.isFinite(source.duration) && source.duration > 0) {
             start.max = end.max = String(source.duration);
             end.value = String(sourceRangeTouched ? Math.min(+end.value, source.duration) : source.duration);
             sourceRange.update();
-            if (!session && source.videoWidth > 0 && source.videoHeight > 0) {
-                useSession({ id: crypto.randomUUID(), localQuick: true, fileId: file.id, title: file.title || translate("media.video"), state: 'ready', width: source.videoWidth, height: source.videoHeight, frameCount: 0, progress: 100,
-                    options: { fileId: file.id, quickVideo: true, fullSource: true, kind: 'gif', start: 0, end: source.duration, fps: 1000 } });
-            }
+            if (maybePrepareInitialFrames()) return;
+            if (!session && !preciseRequest && !preciseError && source.videoWidth > 0 && source.videoHeight > 0)
+                useQuickVideo(source.duration, source.videoWidth, source.videoHeight);
         }
     });
     source?.addEventListener('seeked', () => { if (session?.options.quickVideo && quickCrop) void paint(); });
@@ -638,11 +663,19 @@ export function mountMediaEditor(host, options) {
         button(() => (translate("editor.setStartToCurrentPosition")), () => setSourceBound('start'), sourceActions);
         button(() => (translate("editor.setEndToCurrentPosition")), () => setSourceBound('end'), sourceActions);
     }
-    setup.append(node('p', () => (translate("editor.selectAndSaveARangeFromTheOriginalVideo")), 'sbe-hint'));
-    async function prepareFrames(range) {
+    function maybePrepareInitialFrames() {
+        if (!initialFrameLoad || session || kind.value === 'trim') return false;
+        const duration = videoDuration();
+        if (!sourceAnimation && !(duration > 0 && duration <= maxAutomaticVideoSeconds)) return false;
+        initialFrameLoad = false;
+        void action(() => prepareFrames(undefined, true));
+        return true;
+    }
+    async function prepareFrames(range, wholeSource = false) {
         if (!file)
             return;
-        const bounded = !sourceAnimation && (Number.isFinite(source?.duration) && source.duration > 0 || file.duration > 0);
+        initialFrameLoad = false;
+        const bounded = !wholeSource && !sourceAnimation && videoDuration() > 0;
         const req = { fileId: file.id, fullSource: !bounded, ...(bounded ? { originalFrames: true } : {}), start: bounded ? range?.start ?? (session?.state === 'ready' ? frameTime(clipStart) ?? +start.value : +start.value) : 0, end: bounded ? range?.end ?? (session?.state === 'ready' ? frameTime(clipEnd) ?? +end.value : +end.value) : 0, fps: 1000, width: 0, kind: 'gif' };
         if (session && !session.options.quickVideo && (deleted.length || undo.length) && !confirm(translate("editor.prepareNewFramesYouCanReopenTheCurrentDraft")))
             return;
@@ -669,9 +702,14 @@ export function mountMediaEditor(host, options) {
         }
     }
     const prepare = button(() => (translate('editor.preciseFrameEditing')), () => {
-        if (!sourceAnimation && (source?.duration > 0 || file?.duration > 0)) openPreciseRange();
+        if (session?.state !== 'ready' && videoDuration() > 0 && videoDuration() <= maxAutomaticVideoSeconds) void action(() => prepareFrames(undefined, true));
+        else if (!sourceAnimation && videoDuration() > 0) openPreciseRange();
         else void action(() => prepareFrames());
     }, setupActions, 'sbe-primary');
+    const loadSelectedFrames = button(() => translate('editor.precise.loadSelection'), () => action(() => prepareFrames()), setupActions, 'sbe-primary');
+    setupActions.insertBefore(loadSelectedFrames, prepare);
+    const rangeLoadHint = node('p', () => translate('editor.precise.loadSelectionHelp'), 'sbe-hint sbe-range-load-hint');
+    setupActions.prepend(rangeLoadHint);
     const preciseDialog = node('dialog', undefined, 'sbe-precise-dialog');
     bindAttribute(preciseDialog, 'aria-label', () => translate('editor.precise.range'));
     preciseDialog.append(node('h2', () => translate('editor.precise.range')), node('p', () => translate('editor.precise.help'), 'sbe-hint'));
@@ -692,13 +730,13 @@ export function mountMediaEditor(host, options) {
     }, preciseActions, 'sbe-primary');
     function openPreciseRange() {
         if (busy || preciseDialog.open) return;
-        const duration = Number.isFinite(source?.duration) && source.duration > 0 ? source.duration : file.duration;
+        const duration = videoDuration();
         preciseBounds = { start: session?.state === 'ready' ? frameTime(clipStart) ?? +start.value : +start.value, end: session?.state === 'ready' ? frameTime(clipEnd) ?? +end.value : +end.value };
         preciseBounds.start = Math.max(0, preciseBounds.start); preciseBounds.end = Math.min(duration, preciseBounds.end);
-        const a = preciseBounds.end - preciseBounds.start <= 10 ? preciseBounds.start : Math.max(preciseBounds.start, Math.min(source?.currentTime || 0, preciseBounds.end - 10));
+        const a = preciseBounds.end - preciseBounds.start <= suggestedRangeSeconds ? preciseBounds.start : Math.max(preciseBounds.start, Math.min(source?.currentTime || 0, preciseBounds.end - suggestedRangeSeconds));
         preciseStart.min = String(preciseBounds.start); preciseStart.max = preciseEnd.max = String(preciseBounds.end);
         preciseEnd.min = String(preciseBounds.start);
-        preciseStart.value = String(a); preciseEnd.value = String(Math.min(preciseBounds.end, a + 10)); preciseNotice.hidden = true;
+        preciseStart.value = String(a); preciseEnd.value = String(Math.min(preciseBounds.end, a + suggestedRangeSeconds)); preciseNotice.hidden = true;
         if (typeof preciseDialog.showModal === 'function') preciseDialog.showModal(); else preciseDialog.setAttribute('open', '');
         confirmPrecise.focus({ preventScroll: true });
     }
@@ -946,6 +984,21 @@ export function mountMediaEditor(host, options) {
     const frameSelectionCount = node('p', () => (translate("editor.selectWithShiftCtrlClickOrDrag")), 'sbe-frame-selection');
     frameSelectionCount.setAttribute('aria-live', 'polite');
     frameAside.append(frameSelectionCount);
+    const bulkTiming = node('div', undefined, 'sbe-actions sbe-bulk-timing');
+    const bulkDuration = numeric(() => translate('editor.frameTiming.allDuration'), '', 1, maxFrameDurationMs, 1, bulkTiming);
+    const applyBulkDuration = button(() => translate('editor.frameTiming.applyAll'), () => {
+        const ms = bulkDuration.valueAsNumber;
+        if (!validFrameDuration(ms) || frameDurationMs === ms && !Object.keys(frameDurations).length) return;
+        const before = snapshot();
+        frameDurationMs = ms;
+        frameDurations = {};
+        remember(before);
+    }, bulkTiming);
+    bulkDuration.addEventListener('input', () => { applyBulkDuration.disabled = !validFrameDuration(bulkDuration.valueAsNumber); });
+    bulkDuration.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !isComposing(event)) { event.preventDefault(); applyBulkDuration.click(); }
+    });
+    frameAside.append(bulkTiming);
     frameAside.append(grid);
     const paging = node('div', undefined, 'sbe-actions');
     frameAside.append(paging);
@@ -965,13 +1018,15 @@ export function mountMediaEditor(host, options) {
         playing = true;
         const version = ++playbackVersion;
         bindText(play, () => translate("editor.stopPlayback"));
-        let n = current;
+        let n = current, originalTiming = 0;
+        const customTiming = Object.keys(frameDurations).some(n => retainsFrame(Number(n)));
         async function tick() {
             if (!playing || dead || version !== playbackVersion)
                 return;
             const index = nextRetained(n);
             if (index === null)
                 return stopPlayback();
+            if (index < n) originalTiming = 0;
             n = index + 1;
             try {
                 const img = await frameImage(index, { valid: () => !dead && playing && version === playbackVersion });
@@ -987,7 +1042,16 @@ export function mountMediaEditor(host, options) {
                 renderFrames();
                 drawPreview(img);
                 prepareAhead(index);
-                playTimer = setTimeout(tick, 1000 * (frameDelays.get(index) || 1 / session.options.fps));
+                const edited = frameDurations[index] ?? frameDurationMs;
+                let ms = originalFrameDuration(index) ?? 1000 / session.options.fps;
+                if (edited) {
+                    ms = outputFrameDuration(edited);
+                } else if (customTiming) {
+                    const next = originalTiming + ms;
+                    ms = roundedFrameDuration(next) - roundedFrameDuration(originalTiming);
+                    originalTiming = next;
+                }
+                playTimer = setTimeout(tick, Math.max(1, ms));
             }
             catch {
                 if (version !== playbackVersion)
@@ -1114,6 +1178,8 @@ export function mountMediaEditor(host, options) {
     const exportFormatField = node('div', undefined, 'sbe-fields');
     field(() => translate('editor.export.format'), exportFormat, exportFormatField);
     exportOptions.insertBefore(exportFormatField, qualityBox);
+    const exportTiming = node('p', undefined, 'sbe-hint');
+    exportOptions.insertBefore(exportTiming, qualityBox);
     exportOptions.insertBefore(muteLabel, qualityBox);
     exportFormat.addEventListener('change', () => { kind.value = exportFormat.value; actualPreview = false; loadQuality(); sync(); });
     exportBody.append(exportPreview, exportOptions);
@@ -1326,7 +1392,21 @@ export function mountMediaEditor(host, options) {
         if (!dead)
             resourceTimer = setTimeout(updateResources, 400);
     }
-    function payload() { return { sessionId: session.id, kind: session.options.quickVideo ? kind.value : session.options.kind === 'trim' ? 'trim' : kind.value === 'webp' ? 'webp' : 'gif', crop: appliedCrop || crop || { x: 0, y: 0, width: session.width, height: session.height }, rangeStart: timeMode(session) ? 0 : clipStart, rangeEnd: timeMode(session) ? 0 : clipEnd, ...(timeMode(session) ? { trimStart: frameTime(clipStart), trimEnd: frameTime(clipEnd) } : {}), deleted: [], mute: mute.checked, quality: qualityValue() }; }
+    function payload() {
+        const timed = timeMode(session);
+        const durations = timed ? {} : Object.fromEntries(Object.entries(frameDurations).filter(([n]) => retainsFrame(Number(n))));
+        return {
+            sessionId: session.id,
+            kind: session.options.quickVideo ? kind.value : session.options.kind === 'trim' ? 'trim' : kind.value === 'webp' ? 'webp' : 'gif',
+            crop: appliedCrop || crop || { x: 0, y: 0, width: session.width, height: session.height },
+            rangeStart: timed ? 0 : clipStart,
+            rangeEnd: timed ? 0 : clipEnd,
+            ...(timed ? { trimStart: frameTime(clipStart), trimEnd: frameTime(clipEnd) } : {}),
+            ...(!timed && frameDurationMs ? { frameDurationMs } : {}),
+            ...(Object.keys(durations).length ? { frameDurations: durations } : {}),
+            deleted: [], mute: mute.checked, quality: qualityValue(),
+        };
+    }
     async function updateResources() {
         if (dead || !session || session.localQuick || session.state !== 'ready' || !api.resources || resourceReading)
             return;
@@ -1528,6 +1608,8 @@ export function mountMediaEditor(host, options) {
         frameTimes.clear();
         timingRequests.clear();
         frameDelays.clear();
+        restoreFrameTiming({});
+        bulkDuration.value = '';
         navTarget = 0;
         deleted = new FrameRanges();
         undo = [];
@@ -1549,6 +1631,8 @@ export function mountMediaEditor(host, options) {
                     clipStart = clamp(draft.clipStart || 0, 0, editableCount(value) - 1);
                     clipEnd = clamp(draft.clipEnd || editableCount(value), clipStart + 1, editableCount(value));
                     deleted = validRanges(draft.deleted);
+                    restoreFrameTiming(draft);
+                    bulkDuration.value = frameDurationMs || '';
                     if (deleted.length >= value.frameCount)
                         deleted.delete(value.frameCount - 1);
                     undo = Array.isArray(draft.undo) ? draft.undo.filter(validSnapshot).slice(-50) : [];
@@ -1758,6 +1842,7 @@ export function mountMediaEditor(host, options) {
             frameDelays.set(p.offset + i, p.durations[i]);
         }
         syncSummary();
+        renderFrames();
     }
     const timingRequests = new Map();
     async function requestTiming(n) {
@@ -1789,6 +1874,23 @@ export function mountMediaEditor(host, options) {
         if (session.options.nativeGIF || session.options.nativeVideo || session.options.nativeWebP)
             return frameTimes.get(n) ?? null;
         return session.options.start + n / session.options.fps;
+    }
+    function originalFrameDuration(n) {
+        if (session.options.nativeGIF || session.options.nativeVideo || session.options.nativeWebP) {
+            const delay = frameDelays.get(n);
+            return Number.isFinite(delay) ? delay * 1000 : null;
+        }
+        return 1000 / session.options.fps;
+    }
+    function roundedFrameDuration(ms) {
+        const unit = kind.value === 'gif' ? 10 : 1;
+        return Math.round(ms / unit) * unit;
+    }
+    function outputFrameDuration(ms) { return Math.max(kind.value === 'gif' ? 10 : 1, roundedFrameDuration(ms)); }
+    function retainsFrame(n) { return n >= clipStart && n < clipEnd && !deleted.has(n); }
+    function frameDurationValue(n) {
+        const ms = (frameDurations[n] ?? frameDurationMs) || originalFrameDuration(n);
+        return ms === null ? '' : String(Number(ms.toFixed(2)));
     }
     function frameLabel(n) { const t = frameTime(n); return t === null ? translate("editor.frame", { frame: n + 1 }) : formatEditTime(t); }
     function framePosition(n) { return translate("editor.frames.position", { current: n + 1, total: session.frameCount, time: frameLabel(n), deletedLabel: deleted.has(n) ? translate("editor.deletedFrame") : '' }); }
@@ -1861,6 +1963,7 @@ export function mountMediaEditor(host, options) {
     }
     grid.addEventListener('pointerdown', event => {
         if (event.button !== 0 || event.pointerType && event.pointerType !== 'mouse' || busy || !session || session.state !== 'ready' || timeMode(session)) return;
+        if (event.target.closest('.sbe-frame-duration')) return;
         const tile = event.target.closest('.sbe-frame');
         if (!tile || deleted.has(+tile.dataset.frame)) return;
         framePointer = { id: event.pointerId, first: +tile.dataset.frame, last: +tile.dataset.frame, x: event.clientX, startY: event.clientY, y: event.clientY, active: false, additive: event.ctrlKey || event.metaKey, base: new FrameRanges(selection.ranges) };
@@ -1933,6 +2036,36 @@ export function mountMediaEditor(host, options) {
                 });
                 tile.addEventListener('click', event => { if (!event.target.closest('button,input')) selectFrame(n, event); });
                 tile.prepend(check);
+                const durationLabel = node('label', undefined, 'sbe-frame-duration');
+                const duration = node('input');
+                duration.type = 'number'; duration.min = '1'; duration.max = String(maxFrameDurationMs); duration.step = '1';
+                duration.placeholder = '–';
+                bindAttribute(duration, 'aria-label', () => translate('editor.frameTiming.duration', { frame: n + 1 }));
+                durationLabel.append(duration, node('span', 'ms'));
+                durationLabel.addEventListener('click', event => event.stopPropagation());
+                duration.addEventListener('focus', () => { if (playing) stopPlayback(); });
+                duration.addEventListener('change', () => {
+                    const ms = duration.valueAsNumber;
+                    const blank = duration.value === '' && !duration.validity.badInput;
+                    if (blank || validFrameDuration(ms)) {
+                        const previous = frameDurations[n];
+                        const next = blank || ms === frameDurationMs ? undefined : ms;
+                        if (previous !== next) {
+                            const before = snapshot();
+                            frameDurations = { ...frameDurations };
+                            if (next === undefined) delete frameDurations[n];
+                            else frameDurations[n] = next;
+                            remember(before);
+                        }
+                    } else {
+                        report(translate('editor.frameTiming.invalid', { max: maxFrameDurationMs }), true);
+                    }
+                    duration.value = frameDurationValue(n);
+                });
+                duration.addEventListener('keydown', event => {
+                    if (event.key === 'Enter' && !isComposing(event)) { event.preventDefault(); duration.blur(); }
+                });
+                tile.append(durationLabel);
                 grid.append(tile);
             }
             const bottom = node('div');
@@ -1942,16 +2075,21 @@ export function mountMediaEditor(host, options) {
             grid.scrollTop = savedScroll;
         }
         for (const tile of grid.querySelectorAll('.sbe-frame')) {
-            const n = +tile.dataset.frame, check = tile.querySelector('input'), button = tile.querySelector('button');
+            const n = +tile.dataset.frame, check = tile.querySelector('input[type=checkbox]'), button = tile.querySelector('button');
+            const duration = tile.querySelector('.sbe-frame-duration input');
             tile.className = 'sbe-frame' + (deleted.has(n) ? ' is-deleted' : '') + (selection.has(n) ? ' is-selected' : '') + (n === current ? ' is-current' : '') + (n < clipStart || n >= clipEnd ? ' is-outside' : '');
             check.checked = selection.has(n);
             check.disabled = busy || deleted.has(n);
             button.disabled = busy;
+            duration.disabled = busy || deleted.has(n);
+            if (doc.activeElement !== duration) duration.value = frameDurationValue(n);
             if (n === current)
                 button.setAttribute('aria-current', 'true');
             else
                 button.removeAttribute('aria-current');
         }
+        const visibleEnd = Math.min(end, visibleFirst + Math.ceil(view / rowHeight) + 1);
+        for (let n = Math.floor(visibleFirst / pageSize()) * pageSize(); n < visibleEnd; n += pageSize()) void requestTiming(n);
         bindText(pageText, () => `${first + 1}–${end} / ${count}`);
         const selectionText = selection.size ? translate("editor.selectedPressDeleteToRemove", { count: selection.size }) : translate("editor.selectWithShiftCtrlClickOrDrag");
         if (frameSelectionCount.textContent !== selectionText) bindText(frameSelectionCount, () => selectionText);
@@ -1966,7 +2104,7 @@ export function mountMediaEditor(host, options) {
             n -= Math.max(0, Math.min(r.last, clipEnd - 1) - Math.max(r.first, clipStart) + 1);
         return n;
     }
-    function retainedDuration() {
+    function originalRetainedDuration() {
         if (timeMode(session)) return frameTime(clipEnd) - frameTime(clipStart);
         if (!(session.options.nativeGIF || session.options.nativeVideo || session.options.nativeWebP)) return retainedCount() / session.options.fps;
         let duration = 0, first = clipStart, known = true;
@@ -1988,18 +2126,40 @@ export function mountMediaEditor(host, options) {
         span(first, clipEnd);
         return known ? Math.max(0, duration) : null;
     }
+    function editedRetainedDuration() {
+        if (timeMode(session)) return null;
+        const overrides = Object.entries(frameDurations).filter(([n]) => retainsFrame(Number(n)));
+        if (!frameDurationMs && !overrides.length) return null;
+        const unchanged = retainedCount() - overrides.length;
+        const explicit = overrides.reduce((sum, [, ms]) => sum + outputFrameDuration(ms), 0);
+        if (!unchanged) return { seconds: explicit / 1000 };
+        if (frameDurationMs) return { seconds: (explicit + unchanged * outputFrameDuration(frameDurationMs)) / 1000 };
+        const original = originalRetainedDuration();
+        let replaced = 0, known = original !== null;
+        for (const [n] of overrides) {
+            const duration = originalFrameDuration(Number(n));
+            if (duration !== null) replaced += duration;
+            else { known = false; void requestTiming(Number(n)); }
+        }
+        return { seconds: known ? (explicit + roundedFrameDuration(Math.max(0, original * 1000 - replaced))) / 1000 : null };
+    }
     function syncSummary() {
         if (!session) return;
         if (session.state !== 'ready') {
+            exportTiming.hidden = true;
             bindText(summary, () => `${session.cancelling ? translate('gallery.cancelling') : labels[session.state] || session.state} · ${session.progress}%${session.error ? ' · ' + translateMessage(session.error) : ''}`);
             return;
         }
-        const duration = retainedDuration();
+        const edited = editedRetainedDuration();
+        const duration = edited ? edited.seconds : originalRetainedDuration();
+        const durationLabel = () => duration === null ? translate('editor.summary.durationPending') : translate('editor.summary.duration', { seconds: duration.toFixed(edited && kind.value === 'webp' ? 3 : 2) });
+        exportTiming.hidden = !edited;
+        bindText(exportTiming, () => kind.value === 'gif' ? `${durationLabel()} · ${translate('editor.frameTiming.gifUnit')}` : durationLabel());
         const trim = (session.options.quickVideo ? kind.value : session.options.kind) === 'trim';
         const size = trim ? session : appliedCrop || crop || session;
         bindText(summary, () => [
             ...(!timeMode(session) ? [translate('editor.summary.frames', { count: retainedCount() })] : []),
-            duration === null ? translate('editor.summary.durationPending') : translate('editor.summary.duration', { seconds: duration.toFixed(2) }),
+            durationLabel(),
             `${size.width}×${size.height}px`,
         ].join(' · '));
     }
@@ -2029,21 +2189,28 @@ export function mountMediaEditor(host, options) {
         shortcutToggle.hidden = picking;
         formatBadge.hidden = !formatSelected;
         changeFormat.hidden = !formatSelected || Boolean(session?.options.kind === 'trim' && !session?.options.quickVideo);
-        trimChoice.hidden = sourceAnimation || Boolean(session && !session.options.quickVideo);
+        const canTrimSource = file && !sourceAnimation && session?.fileId === file.id && videoDuration() > 0
+            && (source?.videoWidth || session.width) > 0 && (source?.videoHeight || session.height) > 0;
+        trimChoice.hidden = sourceAnimation || Boolean(session && !session.options.quickVideo && !canTrimSource);
+        trimChoice.disabled = busy || Boolean(session && active(session.state));
         returnToEditor.hidden = !openedEditor;
         bindText(formatBadge, () => kind.value === 'webp' ? 'WebP' : kind.value === 'trim' ? translate('editor.trimVideo') : 'GIF');
         bindAttribute(dialog, 'aria-label', () => picking ? translate('editor.format.choose') : translate('editor.launch'));
         fps.disabled = kind.value === 'trim' || sourceAnimation || !!(session?.options.nativeGIF || session?.options.nativeWebP);
         mute.disabled = kind.value !== 'trim';
-        prepare.disabled = busy || !file || !formatSelected;
+        prepare.disabled = busy || !file || !formatSelected || Boolean(session && active(session.state));
         prepare.hidden = !sourceAnimation && kind.value === 'trim';
         workspace.hidden = !session;
         cropSaveNotice.hidden = true;
         clipControl.root.hidden = session?.state !== 'ready';
         const quick = !!session?.options.quickVideo;
         const frameEditing = session?.state === 'ready' && session.options.kind !== 'trim' && !quick;
-        bindText(prepare, () => sourceAnimation ? translate('editor.loadFrames') : frameEditing ? translate('editor.precise.changeRange') : translate('editor.preciseFrameEditing'));
         const trimMode = (quick ? kind.value : session?.options.kind ?? kind.value) === 'trim';
+        const inlineRange = file && !sourceAnimation && !trimMode && (!session || quick) && videoDuration() > maxAutomaticVideoSeconds;
+        loadSelectedFrames.hidden = rangeLoadHint.hidden = !inlineRange;
+        loadSelectedFrames.disabled = busy || !(Number(end.value) > Number(start.value));
+        prepare.classList.toggle('sbe-primary', !inlineRange);
+        bindText(prepare, () => sourceAnimation ? translate('editor.loadFrames') : frameEditing ? translate('editor.precise.changeRange') : inlineRange ? translate('editor.precise.enterRange') : translate('editor.preciseFrameEditing'));
         const cropEditing = (frameEditing || quick && quickCrop && !trimMode) && playerMode === 'edit' && !exportDialog.open;
         const hasTools = frameEditing || quick && quickCrop && !trimMode;
         editTools.hidden = !hasTools || exportDialog.open;
@@ -2070,6 +2237,9 @@ export function mountMediaEditor(host, options) {
         editorBody.classList.toggle('has-frames', framePanel && currentTab === 'edit');
         framePreparation.hidden = frameEditing;
         grid.hidden = frameSelectionCount.hidden = paging.hidden = !frameEditing;
+        bulkTiming.hidden = !frameEditing;
+        bulkDuration.disabled = busy;
+        applyBulkDuration.disabled = busy || !validFrameDuration(bulkDuration.valueAsNumber);
         const frameError = preciseError || !preciseRequest && session?.error;
         framePreparationProgress.hidden = Boolean(frameError) || !preciseRequest && session && !active(session.state);
         if (preciseRequest || session?.state === 'pending') framePreparationProgress.removeAttribute('value');
@@ -2078,7 +2248,7 @@ export function mountMediaEditor(host, options) {
         frameShortcutGroup.hidden = !frameEditing;
         rangeShortcutGroup.hidden = !(session?.state === 'ready' || !setup.hidden && !sourceAnimation);
         bindText(shortcutMode, () => !session || session.state !== 'ready' ? translate("editor.shortcutsForTheCurrentModeAppearAfterEditingData") : frameEditing ? translate("editor.keyboardShortcutsForGifAndWebpFrameEditing") : translate("editor.videoTrimmingSupportsRangeHandleAndGeneralShortcuts"));
-        sourceRange.root.hidden = !file || sourceAnimation || !!session;
+        sourceRange.root.hidden = !file || sourceAnimation || !!session || !!preciseRequest;
         sourceRange.update();
         if (!session) {
             save.disabled = true;
@@ -2384,6 +2554,7 @@ export function mountMediaEditor(host, options) {
         if (dead || reading)
             return;
         reading = true;
+        const requestedSessionID = session?.id;
         try {
             const value = await unwrap(api.list());
             if (dead)
@@ -2409,7 +2580,7 @@ export function mountMediaEditor(host, options) {
             }
             try {
                 const retained = new Set(sessions.map(item => `asterodia-edit-v1:${item.id}`));
-                if (session?.localQuick) retained.add(storageKey());
+                if (session && (session.localQuick || session.id !== requestedSessionID)) retained.add(storageKey());
                 for (let i = localStorage.length - 1; i >= 0; i--) {
                     const key = localStorage.key(i);
                     if (key?.startsWith('asterodia-edit-v1:') && !retained.has(key)) localStorage.removeItem(key);
@@ -2422,7 +2593,7 @@ export function mountMediaEditor(host, options) {
                         useSession(latest);
                     else
                         session = latest;
-                } else if (!session.localQuick) {
+                } else if (!session.localQuick && session.id === requestedSessionID) {
                     stopPlayback();
                     stopFrameDrag();
                     paintSerial++;
@@ -2451,7 +2622,19 @@ export function mountMediaEditor(host, options) {
     }
     kind.addEventListener('change', () => { loadQuality(); sync(); });
     function selectFormat(value) {
+        const returningToFrames = value !== 'trim' && kind.value === 'trim' && session?.options.quickVideo && frameDraftBeforeTrim;
         kind.value = value; formatSelected = true; openedEditor = true;
+        if (value === 'trim' && session && !timeMode(session)) {
+            const duration = videoDuration();
+            const width = source?.videoWidth || session.width, height = source?.videoHeight || session.height;
+            persist();
+            frameDraftBeforeTrim = session;
+            start.value = '0'; end.value = String(duration);
+            useQuickVideo(duration, width, height);
+        } else if (returningToFrames) {
+            useSession(frameDraftBeforeTrim);
+            frameDraftBeforeTrim = null;
+        }
         selectTab('edit');
         loadQuality(); sync(); startContent();
         const target = session?.state === 'ready' && !timeMode(session) ? stage : source && !source.hidden ? source : closeEditor;
@@ -2461,7 +2644,8 @@ export function mountMediaEditor(host, options) {
         if (contentStarted) return;
         contentStarted = true;
         if (source && file?.src) source.src = file.src;
-        void refresh(); void loadOverview();
+        if (!maybePrepareInitialFrames() && !preciseRequest) void loadOverview();
+        void refresh();
     }
     dialog.addEventListener('close', event => { if (event.target === dialog) { persist(); destroy(); onClose?.(); } });
     function destroy() {
@@ -2512,7 +2696,7 @@ export function mountMediaEditor(host, options) {
     loadQuality();
     sync();
     const stopLanguage = localizeWidget(dialog);
-    if (file) gifChoice.focus();
+    if (file) selectFormat(file.nativeWebP || file.detectedFormat === 'webp' ? 'webp' : 'gif');
     else startContent();
     return { destroy };
 }

@@ -14,10 +14,10 @@
     !define INFO_PRODUCTNAME "Asterodia"
 !endif
 !ifndef INFO_PRODUCTVERSION
-    !define INFO_PRODUCTVERSION "2.4.0a"
+    !define INFO_PRODUCTVERSION "2.4.1"
 !endif
 !ifndef INFO_NUMERICVERSION
-    !define INFO_NUMERICVERSION "2.4.0.1"
+    !define INFO_NUMERICVERSION "2.4.1.0"
 !endif
 !ifndef INFO_COPYRIGHT
     !define INFO_COPYRIGHT "(c) 2025, My Company"

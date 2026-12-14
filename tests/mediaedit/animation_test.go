@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -396,6 +397,63 @@ func TestPreviewTwoSecondsAfterDeletion(t *testing.T) {
 	if total != 200 {
 		t.Fatal("sample duration", total)
 	}
+}
+
+func TestEditedFrameDurationsInGIFAndWebP(t *testing.T) {
+	f := newFixture(t)
+	sampled := f.prepare(t, "gif")
+	native := prepareWholeVideo(t, f, "gif")
+	for _, test := range []struct {
+		name       string
+		session    mediaedit.Session
+		format     string
+		rangeEnd   int
+		defaultMS  int
+		wantDelays []int
+	}{
+		{"sampled GIF", sampled, "gif", 5, 125, []int{13, 13, 34}},
+		{"sampled WebP", sampled, "webp", 5, 125, []int{125, 125, 335}},
+		{"native GIF", native, "gif", 5, 0, []int{10, 10, 34}},
+		{"native WebP", native, "webp", 5, 0, []int{100, 100, 335}},
+		{"single GIF frame", sampled, "gif", 2, 125, []int{13}},
+		{"single WebP frame", sampled, "webp", 2, 125, []int{125}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			req := mediaedit.CreateRequest{
+				RequestID: uuid.NewString(), SessionID: test.session.ID, Kind: test.format,
+				RangeStart: 1, RangeEnd: test.rangeEnd, Deleted: []int{2}, Crop: engine.EditCrop{Width: 160, Height: 120},
+				FrameDurationMS: test.defaultMS, FrameDurations: map[int]int{0: 500, 2: 200, 4: 335},
+			}
+			job := success[mediaedit.Job](t, f.service.Create(t.Context(), req))
+			f.waitJob(t, job.ID, "completed")
+			path := success[string](t, f.service.ResultPath(t.Context(), mediaedit.Request{ID: job.ID}))
+			readTiming := engine.ReadGIFTimeline
+			if test.format == "webp" {
+				readTiming = engine.ReadWebPTimeline
+			}
+			timeline, err := readTiming(t.Context(), path)
+			if err != nil || !slices.Equal(timeline.Delays, test.wantDelays) {
+				t.Fatalf("frame delays %v, want %v, error %v", timeline.Delays, test.wantDelays, err)
+			}
+		})
+	}
+	t.Run("preview uses edited timing", func(t *testing.T) {
+		req := mediaedit.CreateRequest{
+			RequestID: uuid.NewString(), SessionID: sampled.ID, Kind: "gif", Preview: true, PreviewStart: 1,
+			Crop: engine.EditCrop{Width: 160, Height: 120}, FrameDurationMS: 750,
+		}
+		job := success[mediaedit.Job](t, f.service.Create(t.Context(), req))
+		f.waitJob(t, job.ID, "completed")
+		response := httptest.NewRecorder()
+		f.service.Assets().ServeHTTP(response, httptest.NewRequest("GET", "/edit-assets/jobs/"+job.ID, nil))
+		preview, err := gif.DecodeAll(bytes.NewReader(response.Body.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []int{75, 75, 50}; !slices.Equal(preview.Delay, want) {
+			t.Fatalf("preview delays %v, want %v", preview.Delay, want)
+		}
+	})
 }
 
 func TestOriginalPixelsAndLazyLongTimeline(t *testing.T) {

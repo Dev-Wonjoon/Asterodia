@@ -23,7 +23,7 @@ function closeExport() {
 const saveButton = () => document.querySelector<HTMLButtonElement>('.sbe-export-save')!
 function saveOutput() { openExport(); saveButton().click() }
 function preparePrecisely() {
-    button('프레임 정밀 편집').click()
+    button('구간 직접 입력').click()
     if (document.querySelector<HTMLDialogElement>('.sbe-precise-dialog')!.open) { button('선택 구간 전체 사용').click(); button('구간 프레임 불러오기').click() }
 }
 const context = {clearRect:vi.fn(),drawImage:vi.fn(),beginPath:vi.fn(),rect:vi.fn(),fill:vi.fn(),strokeRect:vi.fn(),fillRect:vi.fn()}
@@ -91,6 +91,48 @@ it('opens export settings without submitting and restores the shared player, pos
     openExport(); expect(tags.value).toBe('유지할 태그')
     saveButton().click(); await flush()
     expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ deleted: [2], tagNames: ['유지할 태그'] }))
+})
+
+it('shows frame durations, applies a shared value, and exports individual overrides in milliseconds', async () => {
+    const api = await setup()
+    const duration = (frame: number) => document.querySelector<HTMLInputElement>(`[aria-label="${frame}번 프레임 시간 (ms)"]`)!
+    expect(duration(1).value).toBe('100')
+    const bulk = document.querySelector<HTMLInputElement>('.sbe-bulk-timing input')!
+    bulk.value = '200'
+    bulk.dispatchEvent(new Event('input', { bubbles: true }))
+    button('전체 프레임에 적용').click()
+    expect(duration(1).value).toBe('200')
+    expect(duration(10).value).toBe('200')
+    duration(2).value = '335'
+    duration(2).dispatchEvent(new Event('change', { bubbles: true }))
+    button('실행 취소').click()
+    expect(duration(2).value).toBe('200')
+    button('다시 실행').click()
+    expect(duration(2).value).toBe('335')
+    openExport()
+    const modal = document.querySelector<HTMLDialogElement>('.sbe-export-dialog')!
+    expect(modal.textContent).toContain('길이 2.14초')
+    const format = modal.querySelector<HTMLSelectElement>('.sbe-export-options select')!
+    format.value = 'webp'
+    format.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(modal.textContent).toContain('길이 2.135초')
+    saveButton().click(); await flush()
+    expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ kind: 'webp', frameDurationMs: 200, frameDurations: { 1: 335 } }))
+})
+
+it('shows the different original durations of an animated source', async () => {
+    const session = draft()
+    const options = { ...session.options, end: .67, nativeGIF: true }
+    await setup({ ...session, frameCount: 6, options })
+    const duration = (frame: number) => document.querySelector<HTMLInputElement>(`[aria-label="${frame}번 프레임 시간 (ms)"]`)!
+    expect(duration(1).value).toBe('30')
+    expect(duration(2).value).toBe('110')
+    expect(duration(6).value).toBe('120')
+    duration(2).value = '300'
+    duration(2).dispatchEvent(new Event('change', { bubbles: true }))
+    expect(duration(1).value).toBe('30')
+    expect(duration(2).value).toBe('300')
+    expect(document.querySelector('.sbe-edit-summary')!.textContent).toContain('길이 0.86초')
 })
 
 it('toggles editor playback with Space from the canvas, frame rows, and buttons without repeating', async () => {
@@ -385,7 +427,7 @@ it('keeps edits and output settings mounted while navigating accessible editor t
     expect(tabs.map(tab => tab.textContent)).toEqual(['편집', '편집 초안', '출력 작업'])
     expect(tabs.map(tab => tab.tabIndex)).toEqual([0, -1, -1])
     expect(panel.getAttribute('aria-labelledby')).toBe(tabs[0].id)
-    document.querySelectorAll<HTMLInputElement>('.sbe-frame input')[2].click(); button('선택 프레임 삭제').click()
+    document.querySelector<HTMLInputElement>('[aria-label="3번 프레임 선택"]')!.click(); button('선택 프레임 삭제').click()
     tags.value = '보존할 태그'; album.click(); pane.scrollTop = 400
     tabs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
     expect(document.activeElement).toBe(tabs[1]); expect(panel.hidden).toBe(true)
@@ -485,7 +527,6 @@ it('shows an overview for a 1000-frame video without preparing all precise frame
         overview:vi.fn(({index}:any)=>index===0?first.promise:last.promise)}
     const host=document.createElement('div');document.body.append(host)
     instance=mountMediaEditor(host,{api,file:{id:1,title:'1000 프레임',kind:'video',duration:40,src:'/video'}})
-    chooseFormat('gif')
     await flush()
     expect(document.querySelectorAll('.sbe-overview-frame')).toHaveLength(12)
     expect(document.querySelector('.sbe-overview')?.hasAttribute('hidden')).toBe(false)
@@ -509,18 +550,18 @@ it('selects a small overview interval and prepares only that interval on demand'
         prepare:vi.fn(async(req:any)=>{prepared={...draft(),options:{...req,quickVideo:false},frameCount:1000};return ok(prepared)})}
     const host=document.createElement('div');document.body.append(host)
     instance=mountMediaEditor(host,{api,file:{id:1,title:'긴 영상',kind:'video',duration:1200,src:'/video'}})
-    chooseFormat('gif')
     const source=document.querySelector<HTMLVideoElement>('.sbe-source')!
     Object.defineProperties(source,{duration:{value:1200},videoWidth:{value:160},videoHeight:{value:120}})
     source.dispatchEvent(new Event('loadedmetadata'));await flush()
     document.querySelectorAll<HTMLButtonElement>('.sbe-overview-frame')[6].click();await flush()
     expect(source.currentTime).toBe(600)
     expect(api.prepare).not.toHaveBeenCalled()
-    preparePrecisely();await flush()
+    button('선택한 구간 편집').click();await flush()
     const request=api.prepare.mock.calls[0][0]
     expect(request).toMatchObject({fileId:1,start:600,fullSource:false,originalFrames:true})
     expect(request.end-request.start).toBeCloseTo(1000/30,2)
     expect(document.querySelector<HTMLElement>('.sbe-overview')!.hidden).toBe(true)
+    expect(document.querySelector<HTMLElement>('.sbe-frames')!.hidden).toBe(false)
     remaining.resolve(ok({index:11,count:12,time:1100,duration:1200,frameCount:36000,image:'data:image/jpeg;base64,/9j/'}));await flush()
     expect(api.overview).toHaveBeenCalledTimes(2)
 })
@@ -1222,7 +1263,7 @@ async function setupQuickVideo(format: 'gif' | 'webp' | 'trim' = 'gif') {
     const api={list:vi.fn(async()=>ok({sessions:prepared?[ready]:[],jobs:[]})),prepare:vi.fn(async()=>{prepared=true;return ok(ready)}),create:vi.fn(async()=>ok({id:'quick-job',state:'completed',progress:100})),frames:vi.fn(),frameStatus:vi.fn(),selection:vi.fn()}
     const host=document.createElement('div');document.body.append(host)
     instance=mountMediaEditor(host,{api,file:{id:1,title:'긴 원본',kind:'video',duration:120,src:'/video.mp4'}})
-    chooseFormat(format)
+    if (format !== 'gif') chooseFormat(format)
     const video=document.querySelector<HTMLVideoElement>('.sbe-source')!
     Object.defineProperties(video,{duration:{value:120},videoWidth:{value:160},videoHeight:{value:120},readyState:{value:2}})
     video.dispatchEvent(new Event('loadedmetadata'));await flush()
@@ -1344,23 +1385,63 @@ it('promotes a pending prefetch to a foreground request when seeking into that p
     expect(document.querySelector('.sbe-message')!.getAttribute('role')).toBe('status')
 })
 
-it('shows two visible format choices before loading the video or entering the editor', async () => {
-    const api = { list: vi.fn(async () => ok({ sessions: [], jobs: [] })), overview: vi.fn(), prepare: vi.fn(), create: vi.fn() }
+it.each([
+    { kind: 'video', format: 'mp4', duration: 19, badge: 'GIF' },
+    { kind: 'video', format: 'mp4', duration: 30, badge: 'GIF' },
+    { kind: 'image', format: 'gif', duration: 60, badge: 'GIF' },
+    { kind: 'image', format: 'webp', duration: 60, badge: 'WebP' },
+])('enters frame editing and automatically prepares the whole $format source', async ({ kind, format, duration, badge }) => {
+    const firstList = pendingResult<any>(), response = pendingResult<any>()
+    const ready = draft()
+    const api = { list: vi.fn(async () => ok({ sessions: [ready], jobs: [] })).mockImplementationOnce(() => firstList.promise), overview: vi.fn(), prepare: vi.fn(() => response.promise) }
     const host = document.createElement('div'); document.body.append(host)
-    instance = mountMediaEditor(host, { api, file: { id: 1, title: '선택한 영상', kind: 'video', duration: 10, src: '/source.mp4' } })
-    const choices = [...document.querySelectorAll<HTMLButtonElement>('.sbe-format-choice')]
-    expect(choices.map(node => node.textContent)).toEqual(['GIF로 만들기', 'WebP로 만들기'])
-    expect(choices.every(node => !node.closest('[hidden]'))).toBe(true)
-    expect(document.activeElement).toBe(choices[0])
-    expect(document.querySelector<HTMLElement>('.sbe-body')!.hidden).toBe(true)
-    expect(document.querySelector('video')!.getAttribute('src')).toBeNull()
-    expect(api.list).not.toHaveBeenCalled(); expect(api.overview).not.toHaveBeenCalled(); expect(api.prepare).not.toHaveBeenCalled()
-    choices[1].click(); await flush()
+    instance = mountMediaEditor(host, { api, file: { id: 1, title: '선택한 파일', kind, detectedFormat: format, duration, src: `/source.${format}` } })
     expect(document.querySelector<HTMLElement>('.sbe-body')!.hidden).toBe(false)
     expect(document.querySelector<HTMLElement>('.sbe-format-chooser')!.hidden).toBe(true)
-    expect(document.querySelector('.sbe-format-badge')?.textContent).toBe('WebP')
-    expect([...document.querySelectorAll('.sbe-main-pane select')].some(node => node.querySelector('option[value="webp"]'))).toBe(false)
-    expect(api.list).toHaveBeenCalledOnce()
+    expect(document.querySelector('.sbe-format-badge')?.textContent).toBe(badge)
+    expect(document.querySelector<HTMLElement>('.sbe-frame-preparation')!.hidden).toBe(false)
+    expect(api.prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fileId: 1, fullSource: true, start: 0, end: 0 }))
+    expect(api.overview).not.toHaveBeenCalled()
+    response.resolve(ok(ready)); await flush()
+    firstList.resolve(ok({ sessions: [], jobs: [] })); await flush()
+    expect(document.querySelector<HTMLElement>('.sbe-frames')!.hidden).toBe(false)
+    expect(button('저장하기').disabled).toBe(false)
+    openExport()
+    expect(document.querySelector<HTMLSelectElement>('.sbe-export-options select')!.value).toBe(badge.toLowerCase())
+})
+
+it('waits for an unknown video duration before automatically loading a short video once', async () => {
+    const response = pendingResult<any>()
+    const ready = draft()
+    const api = { list: vi.fn(async () => ok({ sessions: [ready], jobs: [] })), prepare: vi.fn(() => response.promise) }
+    const host = document.createElement('div'); document.body.append(host)
+    instance = mountMediaEditor(host, { api, file: { id: 1, title: '길이를 알 수 없는 영상', kind: 'video', src: '/source.mp4' } })
+    const video = document.querySelector<HTMLVideoElement>('.sbe-source')!
+    expect(api.prepare).not.toHaveBeenCalled()
+    Object.defineProperties(video, { duration: { value: 6 }, videoWidth: { value: 160 }, videoHeight: { value: 120 } })
+    video.dispatchEvent(new Event('loadedmetadata'))
+    video.dispatchEvent(new Event('loadedmetadata'))
+    expect(api.prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fullSource: true, start: 0, end: 0 }))
+    response.resolve(ok(ready)); await flush()
+    expect(document.querySelector<HTMLElement>('.sbe-frames')!.hidden).toBe(false)
+})
+
+it('can trim the original after automatic frame preparation and return to the frame draft', async () => {
+    const ready = draft()
+    const api = { list: vi.fn(async () => ok({ sessions: [ready], jobs: [] })), prepare: vi.fn(async () => ok(ready)) }
+    const host = document.createElement('div'); document.body.append(host)
+    instance = mountMediaEditor(host, { api, file: { id: 1, title: '짧은 영상', kind: 'video', duration: 1, src: '/source.mp4' } })
+    await flush()
+    document.querySelector<HTMLInputElement>('[aria-label="3번 프레임 선택"]')!.click()
+    button('선택 프레임 삭제').click()
+    chooseFormat('trim')
+    expect(document.querySelector<HTMLElement>('.sbe-source')!.hidden).toBe(false)
+    expect(document.querySelector<HTMLElement>('.sbe-frames')!.hidden).toBe(true)
+    expect(button('저장하기').disabled).toBe(false)
+    chooseFormat('webp')
+    expect(document.querySelector<HTMLElement>('.sbe-frames')!.hidden).toBe(false)
+    expect(document.body.textContent).toContain('남긴 프레임 9장')
+    expect(api.prepare).toHaveBeenCalledOnce()
 })
 
 it.each(['webp', 'trim'] as const)('keeps the initial %s choice through metadata and server preparation', async format => {
@@ -1393,18 +1474,19 @@ it('switches quick editing between WebP and video trimming with no frame setup',
     expect(api.create.mock.calls[1][0]).toMatchObject({kind:'trim',trimStart:0,trimEnd:120})
     expect(api.prepare).toHaveBeenCalledOnce();expect(api.frames).not.toHaveBeenCalled()
 })
-it('opens precise frame editing for only the selected source interval',async()=>{
+it('loads only the selected interval directly from the long-video editor',async()=>{
     const {api,video}=await setupQuickVideo()
     video.currentTime=15;button('현재 위치를 시작으로').click()
     video.currentTime=18;button('현재 위치를 종료로').click()
-    preparePrecisely();await flush()
+    button('선택한 구간 편집').click();await flush()
+    expect(document.querySelector<HTMLDialogElement>('.sbe-precise-dialog')!.open).toBe(false)
     expect(api.prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({originalFrames:true,fullSource:false,start:15,end:18,kind:'gif'}))
 })
 
 it('requires an explicit precise interval and suggests ten seconds near the playhead for a long video', async () => {
     const { api, video } = await setupQuickVideo()
     video.currentTime = 45
-    button('프레임 정밀 편집').click()
+    button('구간 직접 입력').click()
     const modal = document.querySelector<HTMLDialogElement>('.sbe-precise-dialog')!, inputs = modal.querySelectorAll<HTMLInputElement>('input')
     expect(modal.open).toBe(true); expect(api.prepare).not.toHaveBeenCalled()
     expect([...inputs].map(input => input.value)).toEqual(['45', '55'])
@@ -1418,14 +1500,14 @@ it('requires an explicit precise interval and suggests ten seconds near the play
 
 it('preserves a short selected interval, allows the whole interval explicitly, and cancels without preparing', async () => {
     const { api, video } = await setupQuickVideo()
-    video.currentTime = 118; button('프레임 정밀 편집').click()
+    video.currentTime = 118; button('구간 직접 입력').click()
     const modal = document.querySelector<HTMLDialogElement>('.sbe-precise-dialog')!, inputs = modal.querySelectorAll<HTMLInputElement>('input')
     expect([...inputs].map(input => input.value)).toEqual(['110', '120'])
     button('선택 구간 전체 사용').click(); expect([...inputs].map(input => input.value)).toEqual(['0', '120'])
     key(inputs[0], 'Escape'); await flush()
     expect(modal.open).toBe(false); expect(api.prepare).not.toHaveBeenCalled()
     video.currentTime = 15; button('현재 위치를 시작으로').click(); video.currentTime = 18; button('현재 위치를 종료로').click()
-    button('프레임 정밀 편집').click()
+    button('구간 직접 입력').click()
     expect([...inputs].map(input => input.value)).toEqual(['15', '18'])
     button('구간 프레임 불러오기').click(); await flush()
     expect(api.prepare).toHaveBeenCalledWith(expect.objectContaining({ start: 15, end: 18 }))
@@ -1486,7 +1568,7 @@ it('keeps a precise preparation failure visible in the frame sidebar', async () 
     expect(document.querySelector<HTMLElement>('.sbe-frame-aside')!.hidden).toBe(false)
     expect(document.querySelector('.sbe-frame-preparation')!.textContent).toContain('프레임 준비 실패')
     expect(document.querySelector<HTMLProgressElement>('.sbe-frame-preparation progress')!.hidden).toBe(true)
-    expect(button('프레임 정밀 편집').disabled).toBe(false)
+    expect(button('구간 직접 입력').disabled).toBe(false)
 })
 it('uses the decoded original video for quick cropping without requesting frame pages',async()=>{
     const {api}=await setupQuickVideo()

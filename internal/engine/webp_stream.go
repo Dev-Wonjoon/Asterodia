@@ -11,8 +11,8 @@ import (
 	"strconv"
 )
 
-// Encode GIF frames individually in one FFmpeg process. The streaming muxer
-// retains their exact timing and full-canvas alpha, including transparent GIFs
+// Encode frames individually in one FFmpeg process. The streaming muxer
+// retains exact timing and full-canvas alpha, including transparent GIFs
 // whose frames update only a small rectangle. No full-frame image cache is made.
 func (e VideoEditor) gifWebP(ctx context.Context, req AnimationRequest, destination string, q AnimationQuality, progress func(int)) error {
 	ctx, cancel := context.WithCancel(ctx)
@@ -87,14 +87,15 @@ func muxGIFWebP(ctx context.Context, input io.Reader, path string, req Animation
 			}
 			index++
 		}
-		if index >= req.FrameCount || index >= len(req.Delays) {
+		ticks, ok := req.frameDelay(index, frame)
+		if index >= req.FrameCount || !ok {
 			return fmt.Errorf("WebP 출력 프레임 정보 오류")
 		}
 		rate := req.DelayRate
 		if rate <= 0 {
 			rate = 100
 		}
-		delay := req.Delays[index] * 1000 / rate
+		delay := int(int64(ticks) * 1000 / int64(rate))
 		index++
 		var riff [12]byte
 		if _, err = io.ReadFull(input, riff[:]); err != nil {

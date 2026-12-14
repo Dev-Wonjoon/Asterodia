@@ -195,7 +195,7 @@ func (s *Service) framePlan(v Session, req CreateRequest) (int, int, int, func()
 		}
 	}
 	count := end - start - removed
-	if req.Preview {
+	if req.Preview && !req.hasFrameTiming() {
 		reader := &rangeReader{store: s.store, id: req.SelectionID, legacy: req.Deleted}
 		n, taken := start, 0
 		if v.Options.NativeGIF || v.Options.NativeVideo || v.Options.NativeWebP {
@@ -255,4 +255,76 @@ func (s *Service) framePlan(v Session, req CreateRequest) (int, int, int, func()
 		return 0, 0, 0, nil, fmt.Errorf("선택 구간에 최소 한 프레임을 남겨야 합니다")
 	}
 	return start, end, count, factory, nil
+}
+
+// editedFrameTiming converts only retained frames. Round explicit values on
+// their own and carry rounding across unchanged frames to preserve their pace.
+func (s *Service) editedFrameTiming(ctx context.Context, v Session, req CreateRequest, first, end, count int, skip func(int) (bool, error)) (delays []int, rate, lastFrame int, duration float64, err error) {
+	rate, maximum := 1000, 0xffffff
+	if req.Kind == "gif" {
+		rate, maximum = 100, 65535
+	}
+	var source engine.GIFTimeline
+	sourceRate := int64(v.Options.FPS)
+	if req.FrameDurationMS == 0 && (v.Options.NativeGIF || v.Options.NativeVideo || v.Options.NativeWebP) {
+		source, err = s.timing(v)
+		if err != nil {
+			return nil, 0, 0, 0, err
+		}
+		sourceRate = int64(source.Rate())
+	}
+	capacity := count
+	if req.Preview {
+		capacity = min(capacity, 2*rate)
+	}
+	delays = make([]int, 0, capacity)
+	var originalTicks, roundedTicks, total int64
+	for n := first; n < end; n++ {
+		if err = ctx.Err(); err != nil {
+			return nil, 0, 0, 0, err
+		}
+		drop, skipErr := skip(n)
+		if skipErr != nil {
+			return nil, 0, 0, 0, skipErr
+		}
+		if drop {
+			continue
+		}
+		ms := req.FrameDurations[n]
+		if ms == 0 {
+			ms = req.FrameDurationMS
+		}
+		var delay int64
+		if ms > 0 {
+			delay = max(1, (int64(ms)*int64(rate)+500)/1000)
+		} else {
+			ticks := int64(1)
+			if len(source.Delays) != 0 {
+				if n >= len(source.Delays) {
+					return nil, 0, 0, 0, fmt.Errorf("원본 프레임 재생 시간 정보가 없습니다")
+				}
+				ticks = int64(source.Delays[n])
+			}
+			if ticks*int64(rate) < sourceRate {
+				return nil, 0, 0, 0, fmt.Errorf("출력 형식으로 유지할 수 없는 프레임 간격입니다. 프레임 시간을 직접 지정하세요.")
+			}
+			originalTicks += ticks
+			rounded := (originalTicks*int64(rate) + sourceRate/2) / sourceRate
+			delay = rounded - roundedTicks
+			roundedTicks = rounded
+		}
+		if delay > int64(maximum) {
+			return nil, 0, 0, 0, fmt.Errorf("출력 형식으로 저장할 수 있는 프레임 시간을 초과했습니다")
+		}
+		if req.Preview {
+			delay = min(delay, int64(2*rate)-total)
+		}
+		delays = append(delays, int(delay))
+		total += delay
+		if req.Preview && total == int64(2*rate) {
+			end = n + 1
+			break
+		}
+	}
+	return delays, rate, end, float64(total) / float64(rate), nil
 }

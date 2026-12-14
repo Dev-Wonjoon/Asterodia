@@ -144,15 +144,22 @@ func (s *Service) render(ctx context.Context, id string) (err error) {
 			defer pin.Close()
 		}
 		request := engine.AnimationRequest{Source: sourcePath, Start: v.Options.Start, End: v.Options.End, FPS: v.Options.FPS, FrameCount: end, FirstFrame: first, ExpectedFrames: expected, Crop: j.Options.Crop, Format: j.Options.Kind, Quality: j.Options.Quality, NewSkip: factory, PictureSequence: v.RenderVersion == 1}
+		request.NativeGIF = v.Options.NativeGIF
+		request.NativeWebP = v.Options.NativeWebP
+		request.NativeVideo = v.Options.NativeVideo
 		expectedDuration = float64(expected) / float64(v.Options.FPS)
-		if v.Options.NativeGIF || v.Options.NativeVideo || v.Options.NativeWebP {
+		if j.Options.hasFrameTiming() {
+			request.OutputDelays, request.DelayRate, request.FrameCount, expectedDuration, err = s.editedFrameTiming(ctx, v, j.Options, first, end, expected, factory())
+			if err != nil {
+				return err
+			}
+			count = len(request.OutputDelays)
+			request.ExpectedFrames = count
+		} else if v.Options.NativeGIF || v.Options.NativeVideo || v.Options.NativeWebP {
 			timeline, e := s.timing(v)
 			if e != nil {
 				return e
 			}
-			request.NativeGIF = v.Options.NativeGIF
-			request.NativeWebP = v.Options.NativeWebP
-			request.NativeVideo = v.Options.NativeVideo
 			request.DelayRate = timeline.Rate()
 			request.Delays = append([]int(nil), timeline.Delays...)
 			skip := factory()
@@ -201,6 +208,9 @@ func (s *Service) render(ctx context.Context, id string) (err error) {
 	metadata, frames, err := s.verifyOutput(ctx, j, staged)
 	if err != nil {
 		return err
+	}
+	if j.Options.hasFrameTiming() && (frames != count || metadata.Duration == nil || math.Abs(*metadata.Duration-expectedDuration) > 0.0005) {
+		return fmt.Errorf("저장된 프레임 수 또는 재생 시간이 설정과 일치하지 않습니다")
 	}
 	if j.Options.Batch == nil && j.Options.Kind != "trim" && ((j.Options.Kind == "gif" && frames != count) || *metadata.Width != j.Options.Crop.Width || *metadata.Height != j.Options.Crop.Height) {
 		return fmt.Errorf("GIF 프레임 또는 크롭 결과가 일치하지 않습니다")

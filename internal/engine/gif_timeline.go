@@ -189,13 +189,14 @@ func gifTiming(ctx context.Context, req AnimationRequest) (float64, int, error) 
 			continue
 		}
 		maximum := 65535
-		if (req.NativeVideo || req.NativeWebP) && req.Format == "webp" {
+		if req.Format == "webp" && req.DelayRate == 1000 {
 			maximum = 0xffffff
 		}
-		if index >= len(req.Delays) || req.Delays[index] < 1 || req.Delays[index] > maximum {
+		delay, ok := req.frameDelay(index, n)
+		if !ok || delay < 1 || delay > maximum {
 			return 0, 0, fmt.Errorf("GIF 재생 시간 정보 오류")
 		}
-		last = req.Delays[index]
+		last = delay
 		ticks += int64(last)
 		n++
 	}
@@ -277,8 +278,12 @@ func fixGIFDelays(ctx context.Context, path string, req AnimationRequest) error 
 		if n >= len(timeline.DelayOffsets) || timeline.DelayOffsets[n] < 0 {
 			return fmt.Errorf("GIF 프레임 시간 정보가 없습니다")
 		}
+		delay, ok := req.frameDelay(index, n)
+		if !ok {
+			return fmt.Errorf("GIF 프레임 시간 정보가 없습니다")
+		}
 		var b [2]byte
-		binary.LittleEndian.PutUint16(b[:], uint16(req.Delays[index]))
+		binary.LittleEndian.PutUint16(b[:], uint16(delay))
 		if _, err = f.WriteAt(b[:], timeline.DelayOffsets[n]); err != nil {
 			return err
 		}
