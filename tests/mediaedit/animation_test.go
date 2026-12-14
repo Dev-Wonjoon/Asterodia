@@ -456,6 +456,57 @@ func TestEditedFrameDurationsInGIFAndWebP(t *testing.T) {
 	})
 }
 
+func TestExportColorsPreserveAnimationTimingAndTransparency(t *testing.T) {
+	f := gifFixture(t)
+	ctx := t.Context()
+	source := f.prepare(t, "gif")
+	original, err := gif.DecodeAll(bytes.NewReader(readFile(t, f.source)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	color := &engine.AnimationColor{Brightness: -40, Saturation: 0}
+	save := func(t *testing.T, session mediaedit.Session, format string, adjustment *engine.AnimationColor) mediaedit.Job {
+		t.Helper()
+		job := success[mediaedit.Job](t, f.service.Create(ctx, mediaedit.CreateRequest{
+			RequestID: uuid.NewString(), SessionID: session.ID, Kind: format, Color: adjustment,
+			Crop: engine.EditCrop{Width: 160, Height: 120}, Quality: engine.AnimationQuality{Preset: "max", Lossless: format == "webp"},
+		}))
+		return f.waitJob(t, job.ID, "completed")
+	}
+	check := func(t *testing.T, job mediaedit.Job) {
+		t.Helper()
+		path := success[string](t, f.service.ResultPath(ctx, mediaedit.Request{ID: job.ID}))
+		adjusted, err := gif.DecodeAll(bytes.NewReader(readFile(t, path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(adjusted.Delay, original.Delay) {
+			t.Fatalf("frame delays %v, want %v", adjusted.Delay, original.Delay)
+		}
+		for n, frame := range adjusted.Image {
+			r, g, b, _ := original.Image[n].At(80, 60).RGBA()
+			want := math.Round(0.6 * (0.213*float64(r>>8) + 0.715*float64(g>>8) + 0.072*float64(b>>8)))
+			red, green, blue, alpha := frame.At(80, 60).RGBA()
+			if red != green || green != blue || alpha != 0xffff || math.Abs(float64(red>>8)-want) > 2 {
+				t.Fatalf("frame %d got RGBA %d/%d/%d/%d, want gray near %g", n, red>>8, green>>8, blue>>8, alpha>>8, want)
+			}
+			if _, _, _, a := frame.At(0, 0).RGBA(); a != 0 {
+				t.Fatalf("frame %d lost transparency", n)
+			}
+		}
+	}
+	t.Run("GIF", func(t *testing.T) {
+		check(t, save(t, source, "gif", color))
+	})
+	t.Run("WebP", func(t *testing.T) {
+		originalWebP := save(t, source, "webp", nil)
+		f.fileID = *originalWebP.ResultFileID
+		adjustedWebP := save(t, prepareWholeVideo(t, f, "webp"), "webp", color)
+		f.fileID = *adjustedWebP.ResultFileID
+		check(t, save(t, prepareWholeVideo(t, f, "webp"), "gif", nil))
+	})
+}
+
 func TestOriginalPixelsAndLazyLongTimeline(t *testing.T) {
 	f := newFixture(t)
 	// This actual video crosses all previous limits without staging full PNGs.

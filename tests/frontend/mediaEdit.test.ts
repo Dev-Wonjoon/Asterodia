@@ -51,11 +51,11 @@ beforeEach(()=>{
     vi.stubGlobal('confirm',vi.fn(()=>true))
 })
 afterEach(()=>{instance?.destroy();instance=undefined;document.body.replaceChildren();vi.useRealTimers();vi.restoreAllMocks();vi.unstubAllGlobals()})
-async function setup(session = draft(), file?: unknown, output?: any, extraApi?: any) {
+async function setup(session = draft(), file?: unknown, output?: any, extraApi?: any, onEditResult?: (source: unknown) => void) {
     const api = {list:vi.fn(async()=>ok({sessions:[session],jobs:[]})),prepare:vi.fn(),create:vi.fn(async()=>ok({id:'job',state:'completed',progress:100})),cancel:vi.fn(async()=>ok(null)),release:vi.fn(async()=>ok(null)),frameStatus:vi.fn(async()=>ok({offset:0,count:6,state:'ready',times:[0,.03,.14,.21,.46,.55],durations:[.03,.11,.07,.25,.09,.12]}))}
     if (extraApi) Object.assign(api, extraApi)
     if (output) Object.assign(api, { outputOptions: vi.fn(async () => ok(output)) })
-    const host=document.createElement('div');document.body.append(host);instance=mountMediaEditor(host,{api,file,chooseOutputDirectory: output ? async () => 'E:/One-off' : undefined});
+    const host=document.createElement('div');document.body.append(host);instance=mountMediaEditor(host,{api,file,chooseOutputDirectory: output ? async () => 'E:/One-off' : undefined,onEditResult});
     if (file) chooseFormat('gif')
     await flush();button('열기').click();
     if (!document.querySelector<HTMLElement>('.sbe-format-chooser')!.hidden) chooseFormat('gif')
@@ -135,6 +135,42 @@ it('shows the different original durations of an animated source', async () => {
     expect(document.querySelector('.sbe-edit-summary')!.textContent).toContain('길이 0.86초')
 })
 
+it.each(['gif', 'webp'] as const)('previews and saves %s colors from controls under the frame buttons', async format => {
+    const api = await setup()
+    const controls = document.querySelector<HTMLElement>('[aria-label="색상 조정"]')!
+    const brightness = controls.querySelector<HTMLInputElement>('[aria-label="명도"]')!
+    const saturation = controls.querySelector<HTMLInputElement>('[aria-label="채도"]')!
+    const canvas = document.querySelector<HTMLCanvasElement>('[aria-label="크롭·삭제 적용 미리보기"]')!
+    expect(button('다음 프레임').parentElement?.nextElementSibling).toBe(controls)
+    expect(document.querySelector('.sbe-message')?.textContent).toBe('')
+    expect(brightness.value).toBe('0')
+    expect(saturation.getAttribute('aria-valuetext')).toBe('100%')
+    brightness.value = '25'; brightness.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(canvas.hidden).toBe(false)
+    expect(canvas.style.filter).toBe('saturate(100%) brightness(125%)')
+    brightness.value = '30'; brightness.dispatchEvent(new Event('input', { bubbles: true }))
+    brightness.dispatchEvent(new Event('change', { bubbles: true }))
+    button('실행 취소').click()
+    expect(brightness.value).toBe('0')
+    button('다시 실행').click()
+    expect(brightness.getAttribute('aria-valuetext')).toBe('+30')
+    saturation.value = '0'; saturation.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(canvas.style.filter).toBe('saturate(0%) brightness(130%)')
+    expect(JSON.parse(localStorage.getItem('asterodia-edit-v1:' + draft().id)!).color).toEqual({ brightness: 30, saturation: 0 })
+    controls.querySelector('button')!.click()
+    expect(canvas.style.filter).toBe('')
+    button('실행 취소').click()
+
+    openExport()
+    expect(controls.hidden).toBe(true)
+    const choice = document.querySelector<HTMLSelectElement>('.sbe-export-options select')!
+    choice.value = format; choice.dispatchEvent(new Event('change', { bubbles: true }))
+    button('저장 화질 확인 · 최대 2초').click(); await flush()
+    saveButton().click(); await flush()
+    expect(api.create).toHaveBeenNthCalledWith(1, expect.objectContaining({ kind: format, color: { brightness: 30, saturation: 0 }, preview: true }))
+    expect(api.create).toHaveBeenNthCalledWith(2, expect.objectContaining({ kind: format, color: { brightness: 30, saturation: 0 }, preview: false }))
+})
+
 it('toggles editor playback with Space from the canvas, frame rows, and buttons without repeating', async () => {
     vi.useFakeTimers()
     const api = await setup()
@@ -182,7 +218,7 @@ it('uses the upper range playhead for frame seeking in editing and export withou
     const range = player.querySelector('.sbe-trim-range')!
     const marker = range.querySelector<HTMLElement>('.sbe-range-marker')!
     expect(player.firstElementChild).toBe(range)
-    expect(player.querySelector('input[type="range"]')).toBeNull()
+    expect([...player.querySelectorAll('input[type="range"]')].every(slider => slider.closest('.sbe-color-controls'))).toBe(true)
     key(marker, 'ArrowRight'); await flush()
     expect(document.querySelector('.sbe-player .sbe-actions span')!.textContent).toContain('2 / 10장')
     expect(marker.style.left).toBe('10%')
@@ -379,6 +415,24 @@ it('labels a completed WebP export as Save again and restores the save action wh
     expect(save.textContent).toBe('저장 대기 중…'); expect(save.disabled).toBe(true)
     expect(save.classList.contains('sbe-primary')).toBe(true)
     expect(result.hidden).toBe(true); expect(result.classList.contains('sbe-primary')).toBe(false)
+})
+
+it.each(['gif', 'webp', 'trim', 'preview'] as const)('offers another edit only for a saved GIF or WebP result (%s)', async kind => {
+    const session = draft(), editResult = vi.fn()
+    const api = await setup(session, undefined, undefined, undefined, editResult)
+    const preview = kind === 'preview'
+    const job = { id: 'finished', sessionId: session.id, options: { kind: preview ? 'gif' : kind }, state: 'completed', progress: 100, resultFileId: preview ? null : 17, createdAt: 1, preview }
+    api.list.mockResolvedValue(ok({ sessions: [session], jobs: [job] }))
+    button('목록 새로고침').click(); await flush()
+    button('출력 작업').click(); button('결과 보기').click()
+    const edit = button('다시 편집')
+    if (kind === 'gif' || kind === 'webp') {
+        edit.click()
+        expect(editResult).toHaveBeenCalledExactlyOnceWith({ id: 17, kind: 'image', detectedFormat: kind, title: session.title })
+        expect(api.prepare).not.toHaveBeenCalled()
+    } else {
+        expect(edit).toBeUndefined()
+    }
 })
 
 it('keeps export errors beside the save control and allows retry after request and encoding failures', async () => {
@@ -814,9 +868,9 @@ it('fills the remaining editor height for portrait media while reserving playbac
     document.querySelector('.sbe-frame-range-details')!.dispatchEvent(new Event('toggle'))
     await layout.flush()
     expect(height()).toBe(910)
-    paneHeight=200
+    paneHeight=400
     window.dispatchEvent(new Event('resize'));await layout.flush()
-    expect(height()).toBe(160)
+    expect(height()).toBe(70)
 })
 
 it('preserves crop drafts, deletions, selected frames, focus and scrolling across window changes',async()=>{
@@ -1295,6 +1349,19 @@ it('starts a video interval edit without preparing, indexing, or requesting thum
     expect(api.prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({quickVideo:true,fullSource:true}))
     expect(api.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({sessionId:readySessionID(),kind:'gif',trimStart:.001,trimEnd:120,rangeStart:0,rangeEnd:0,deleted:[]}))
     expect(api.selection).not.toHaveBeenCalled()
+})
+it('retains quick-video color for WebP and omits it when saving a video trim', async () => {
+    const {api} = await setupQuickVideo('webp')
+    const controls = document.querySelector<HTMLElement>('.sbe-color-controls')!
+    const saturation = controls.querySelector<HTMLInputElement>('[aria-label="채도"]')!
+    saturation.value = '150'; saturation.dispatchEvent(new Event('change', { bubbles: true }))
+    saveOutput(); await flush()
+    expect(api.create).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'webp', color: { brightness: 0, saturation: 150 } }))
+    chooseFormat('trim')
+    expect(controls.hidden).toBe(true)
+    saveOutput(); await flush()
+    expect(api.create.mock.lastCall?.[0]).toMatchObject({ kind: 'trim' })
+    expect(api.create.mock.lastCall?.[0]).not.toHaveProperty('color')
 })
 function readySessionID(){return draft().id}
 

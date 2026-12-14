@@ -40,8 +40,11 @@ async function mountWebSearch() {
     await mount(h(ConfirmProvider, null, h(ToastProvider, null, h(SearchPage, { Gallery: WebGalleryPage }))))
     await act(flush)
 }
-async function setup(enabled = false) {
+async function setup(enabled = false, animatedImport = false) {
     let hidden = { hiddenPlatforms: [] as string[], hiddenTags: [] as string[] }
+    const title = animatedImport ? '가져온 움짤' : '영상'
+    const cover = animatedImport ? { fileId: 11, kind: 'image', detectedFormat: 'webp' } : { fileId: 11, kind: 'video' }
+    const mediaFile = animatedImport ? { id: 11, title, kind: 'image', detectedFormat: 'webp', extension: 'WEBP' } : { id: 11, title, kind: 'video', duration: 2.5 }
     const fetcher = vi.fn(async (path: string, options?: RequestInit): Promise<any> => {
         const url = new URL(path, 'http://localhost'), q = url.searchParams
         const json = (data: any) => ({ ok: true, json: async () => data })
@@ -56,10 +59,10 @@ async function setup(enabled = false) {
             const id = Number(url.pathname.split('/')[3])
             return json({ album: { id, title: id === 1 ? '영상' : '하위 앨범', revision: 4, fileCount: 1, isUserAlbum: id !== 1, sourceKind: 'local', createdAt: 1 }, breadcrumbs: [{ id: 1, title: '영상' }, ...(id === 1 ? [] : [{ id, title: '하위 앨범' }])], data: id === 1 ? [{ kind: 'album', album: { id: 40, title: '하위 앨범', fileCount: 1, isUserAlbum: true, revision: 4, createdAt: 1 } }] : [{ kind: 'file', albumId: id, title: '내부 사진', file: { id: 41, kind: 'image', title: '내부 사진', filesize: 100, createdAt: 1 } }], total: 1, hasNextPage: false, offset: 0 })
         }
-        if (url.pathname === '/api/library/1') return json({ id: 1, revision: 4, title: '영상', fileCount: 1, files: { data: [{ id: 11, title: '영상', kind: 'video', duration: 2.5 }], hasNextPage: false, total: 1 } })
+        if (url.pathname === '/api/library/1') return json({ id: 1, revision: 4, title, fileCount: 1, files: { data: [mediaFile], hasNextPage: false, total: 1 } })
         const expanded = q.get('expanded') === '2'
         const rows = (hidden.hiddenPlatforms.includes('YouTube') || hidden.hiddenTags.includes('여행')) && q.get('showHidden') !== '1' ? [] : [
-            { id: 1, title: '영상', revision: 4, fileCount: 1, sourceKind: 'download', createdAt: 1, cover: { fileId: 11, kind: 'video' } },
+            { id: 1, title, revision: 4, fileCount: 1, sourceKind: animatedImport ? 'local' : 'download', createdAt: 1, cover },
             ...(expanded ? Array.from({ length: 53 }, (_, i) => ({ id: 2, title: '묶음', revision: 4, sourceKind: 'local', createdAt: 1, fileCount: 53, galleryFileOffset: i, galleryFile: { id: 20 + i, title: '사진 ' + i, kind: 'image' } })) : [{ id: 2, title: '묶음', fileCount: 53, sourceKind: 'local', createdAt: 1 }]),
             ...Array.from({ length: 28 }, (_, i) => ({ id: i + 3, title: '사진 ' + i, fileCount: 1, createdAt: 1 }))
         ]
@@ -232,6 +235,17 @@ it('opens the correct card video in the editor while keeping its menu unmounted'
     expect(document.querySelector('[role=menu]')).toBeNull()
     await clickButton('편집기 닫기'); await clickButton('메뉴'); await clickButton('GIF, WebP로 만들기')
     expect(editor.mount.mock.lastCall![1].file).toBeUndefined()
+})
+it('opens an imported animation from the web card when editing is enabled', async () => {
+    const fetcher = await setup(true, true)
+    await clickButton('가져온 움짤 더보기'); await clickButton('GIF·WebP 편집')
+    expect(fetcher.mock.calls.some(([path]) => path === '/api/library/1?fileOffset=0')).toBe(true)
+    expect(editor.mount.mock.lastCall![1].file).toMatchObject({ id: 11, kind: 'image', detectedFormat: 'webp', src: '/api/files/11/content' })
+})
+it('keeps animation editing out of the read-only web card', async () => {
+    await setup(false, true)
+    await clickButton('가져온 움짤 더보기')
+    expect(document.querySelector('[role=menu]')?.textContent).not.toContain('GIF·WebP 편집')
 })
 it('ignores a pending source request after the search filters change', async () => {
     const fetcher = await setup(true), pending = deferred<any>()

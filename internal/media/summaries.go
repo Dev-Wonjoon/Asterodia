@@ -57,7 +57,6 @@ func summaries(ctx context.Context, q queryer, ids []int64) ([]Object, error) {
 		if cover := byID[row["id"].(int64)]; cover != nil {
 			row["extension"] = FileExtension(cover)
 			delete(cover, "filepath")
-			delete(cover, "detectedFormat")
 			if cover["path"] != nil {
 				row["cover"] = cover
 			}

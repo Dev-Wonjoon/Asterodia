@@ -88,6 +88,16 @@ async function load({ append = false, count = Math.max(24, state.offset) } = {})
         if (serial === state.serial) { state.busy = false; updateFeed(); }
     }
 }
+function animationFormat(file, extension = file?.extension) {
+    if (file?.kind !== 'image') return;
+    return [file.detectedFormat, extension].map(format => format?.replace(/^\./, '').toLowerCase()).find(format => format === 'gif' || format === 'webp');
+}
+function openEditableFile(file, title) {
+    openEditor({
+        id: file.id, title: file.title || title, duration: file.duration, kind: file.kind,
+        detectedFormat: animationFormat(file) || file.detectedFormat, src: fileURL(file.id, 'content'),
+    });
+}
 function renderGallery(items, append) {
     if (!append) el('gallery').replaceChildren();
         for (const item of items) {
@@ -115,6 +125,29 @@ function renderGallery(items, append) {
             card.append(button);
             const watch = text('button', translate("viewer.open")); watch.type = 'button'; watch.className = 'album-toggle'; watch.disabled = item.fileCount === 0;
             watch.addEventListener('click', () => openViewer(item.id, item.galleryFile?.id)); card.append(watch);
+
+            if (file ? animationFormat(file) : item.fileCount === 1 && animationFormat(item.cover, item.extension)) {
+                const edit = text('button', translate('editor.editAnimation'));
+                edit.type = 'button'; edit.className = 'album-toggle'; edit.dataset.edit = 'true'; edit.hidden = !editAccess.enabled;
+                edit.addEventListener('click', async () => {
+                    if (!editAccess.enabled || openedEditor || edit.disabled) return;
+                    if (file) { openEditableFile(file, item.title); return; }
+                    edit.disabled = true;
+                    try {
+                        const detail = await request(`/api/library/${item.id}?fileOffset=0`);
+                        if (!edit.isConnected || !editAccess.enabled) return;
+                        const target = detail.files.data[0];
+                        if (detail.revision !== item.revision || detail.fileCount !== 1 || target?.id !== item.cover.fileId || !animationFormat(target))
+                            throw new Error(translate('common.theMediaHasChangedRefreshAndReopenIt'));
+                        openEditableFile(target, item.title);
+                    } catch (error) {
+                        if (edit.isConnected) el('message').textContent = error.message || translate('gallery.couldNotLoadFileForEditing');
+                    } finally {
+                        edit.disabled = false;
+                    }
+                });
+                card.append(edit);
+            }
 
             if (item.fileCount > 1 || file) {
                 const toggle = text('button', file ? translate("common.collapseAlbum") : translate("common.expandAlbum")); toggle.type = 'button'; toggle.className = 'album-toggle'; toggle.setAttribute('aria-expanded', String(Boolean(file))); toggle.setAttribute('aria-label', item.title + ' ' + toggle.textContent);
@@ -203,12 +236,12 @@ async function loadFiles() {
             figure.append(text('figcaption', file.title || translate("web.file", { number: file.id })));
             const watch = text('button', translate("viewer.open")); watch.type = 'button'; watch.addEventListener('click', () => openViewer(state.media, file.id)); figure.append(watch);
 
-            if (file.kind === 'video'||file.kind==='image'&&['gif','webp'].includes(file.detectedFormat)) {
+            if (file.kind === 'video' || animationFormat(file)) {
                 const edit = text('button',file.kind==='image'?translate("editor.editAnimation"):translate("editor.createGifOrTrimVideo"));
                 edit.type = 'button';
                 edit.dataset.edit = 'true';
                 edit.hidden = !editAccess.enabled;
-                edit.addEventListener('click', () => openEditor({ id: file.id, title: file.title || detail.title, duration: file.duration,kind:file.kind,detectedFormat:file.detectedFormat,nativeGIF:file.detectedFormat==='gif',nativeWebP:file.detectedFormat==='webp', src: fileURL(file.id, 'content') }));
+                edit.addEventListener('click', () => openEditableFile(file, detail.title));
                 figure.append(edit);
             }
             el('files').append(figure);
@@ -270,8 +303,19 @@ async function editRequest(name, value, read = false, attempt = 0) {
     return response.json();
 }
 const editAPI = { frames: value => editRequest('frames',value), frameStatus: value => editRequest('frames',value,true), selection: value => editRequest('selection',value), resources: value => editRequest('resources',value), prepare: value => editRequest('prepare', value), getSession: value => editRequest('session', value, true), create: value => editRequest('create', value), getJob: value => editRequest('job', value, true), list: () => editRequest('list', null, true), cancel: value => editRequest('cancel', value), release: value => editRequest('release', value) };
-function openEditor(file) { if (openedEditor)
-    return; openedEditor = mountMediaEditor(el('editor-host'), { api: editAPI, file, onClose: () => { openedEditor = null; } }); }
+function openEditor(file) {
+    if (openedEditor || !editAccess.enabled) return;
+    const editor = mountMediaEditor(el('editor-host'), {
+        api: editAPI, file, onClose: () => { if (openedEditor === editor) openedEditor = null; },
+        onEditResult: result => {
+            if (openedEditor !== editor) return;
+            editor.destroy();
+            openedEditor = null;
+            openEditor(result);
+        },
+    });
+    openedEditor = editor;
+}
 el('edit-history').addEventListener('click', () => openEditor());
 async function loadEditAccess() { try {
     editAccess = await request('/api/edit/status');

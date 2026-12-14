@@ -1,5 +1,5 @@
 import { BatchConvertPanel } from '../mediaedit/BatchConvertPanel'
-import { canEditMedia } from '../mediaedit/canEditMedia'
+import { canEditMedia, galleryEditCandidate } from '../mediaedit/canEditMedia'
 import { translateError, translateMessage, translate, useLanguage } from '@renderer/shared/i18n'
 import { useGallerySelection, gallerySelectionKey, galleryDisplayKey, albumDragType } from './useGallerySelection'
 import { useVirtualGallery, type GalleryGeometry } from './useVirtualGallery'
@@ -417,7 +417,7 @@ export const GalleryPage = ({
             if (canEditMedia(media.galleryFile)) mediaEditControls.current?.open(media.galleryFile)
             return
         }
-        if (media.fileCount !== 1 || media.cover?.kind !== 'video') return
+        if (!media.cover || !canEditMedia(galleryEditCandidate(media))) return
         const request = ++mediaEditRequest.current
         mediaEditPending.current = true; setMediaEditLoading(true)
         try {
@@ -426,10 +426,10 @@ export const GalleryPage = ({
             if (!result.ok) throw new Error(translateError(result.error))
             const latest = store.getSnapshot(), file = result.data.files.data[0]
             if (!latest.list.page.data.some(item => item.id === media.id && item.revision === media.revision) || latest.busy || dirtyRef.current) return
-            if (result.data.revision !== media.revision || result.data.fileCount !== 1 || file?.id !== media.cover.fileId || file.kind !== 'video') throw new Error(translate("gallery.theMediaHasChangedRefreshTheGalleryAndReopen"))
+            if (result.data.revision !== media.revision || result.data.fileCount !== 1 || file?.id !== media.cover.fileId || !canEditMedia(file)) throw new Error(translate("gallery.theMediaHasChangedRefreshTheGalleryAndReopen"))
             mediaEditControls.current?.open(file)
         } catch (error) {
-            if (request === mediaEditRequest.current) setMediaEditError(error instanceof Error ? error.message : translate("gallery.couldNotLoadTheVideo"))
+            if (request === mediaEditRequest.current) setMediaEditError(error instanceof Error ? error.message : translate('gallery.couldNotLoadFileForEditing'))
         } finally {
             if (request === mediaEditRequest.current) { mediaEditPending.current = false; setMediaEditLoading(false) }
         }
@@ -605,7 +605,7 @@ export const GalleryPage = ({
         >
             <div className="gallery-details-container min-w-0 space-y-5 pb-6">
                 {contentVisibility && <ContentFilterNotice visibility={contentVisibility} disabled={pageDisabled || draftDirty || viewer !== null} />}
-                {mediaEditLoading && <p role="status" className="text-sm text-[var(--text-muted)]">{translate("gallery.loadingVideo")}</p>}
+                {mediaEditLoading && <p role="status" className="text-sm text-[var(--text-muted)]">{translate('gallery.loadingFileForEditing')}</p>}
                 {mediaEditError && <p role="alert" className="text-sm text-red-500">{translateMessage(mediaEditError)}</p>}
                 {cardError && <p role="alert" className="text-sm text-red-500">{translateMessage(cardError)}</p>}
 
@@ -668,6 +668,7 @@ export const GalleryPage = ({
                             </div>
                         }
                         const { media } = item
+                        const editCandidate = galleryEditCandidate(media)
                         return <div key={galleryDisplayKey(media)} data-gallery-key={galleryDisplayKey(media)} {...thumbnailPriorityTarget(media)} style={virtual.slotStyle(index)}>
                         <GalleryCard
                             details={details}
@@ -726,7 +727,8 @@ export const GalleryPage = ({
                                 onOpenFolder={() => void openCardFolder(media)}
                                 onView={media.fileCount > 0 ? () => setViewer({ mediaId: media.id, fileId: media.galleryFile?.id }) : undefined}
                                 onDetails={() => { void selectDetail(media.id, media.galleryFileOffset) }}
-                                onCreateAnimation={media.galleryFile ? canEditMedia(media.galleryFile) ? () => { void openAnimationEditor(media) } : undefined : media.fileCount === 1 && media.cover?.kind === 'video' ? () => { void openAnimationEditor(media) } : undefined}
+                                onCreateAnimation={canEditMedia(editCandidate) ? () => { void openAnimationEditor(media) } : undefined}
+                                animationEditorLabel={editCandidate?.kind === 'image' ? translate('editor.editAnimation') : undefined}
                                 editorDisabled={mediaEditLoading}
                                 onAdd={media.fileCount > 0 ? () => media.galleryFile ? albumControls.current?.addFiles([media.galleryFile.id]) : albumControls.current?.addMedia(media.id) : undefined}
                                 addLabel={!media.galleryFile && media.fileCount > 1 ? translate("gallery.addAll") : translate("gallery.album.add")}

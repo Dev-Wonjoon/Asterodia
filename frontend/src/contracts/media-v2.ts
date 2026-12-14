@@ -162,6 +162,7 @@ export interface MediaSummaryDto {
         fileId: number
         path: string
         kind: MediaFileKind
+        detectedFormat?: string | null
     } | null
     fileCount: number
     isFavorite: boolean

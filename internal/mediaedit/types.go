@@ -38,6 +38,7 @@ type CreateRequest struct {
 	FrameDurations  map[int]int             `json:"frameDurations,omitempty"`
 	Mute            bool                    `json:"mute"`
 	Quality         engine.AnimationQuality `json:"quality"`
+	Color           *engine.AnimationColor  `json:"color,omitempty"`
 	SelectionID     string                  `json:"selectionId"`
 	Preview         bool                    `json:"preview"`
 	PreviewStart    int                     `json:"previewStart"`

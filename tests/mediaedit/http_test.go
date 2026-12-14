@@ -153,7 +153,7 @@ func TestMobileGIFInputMetadata(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if response.StatusCode != 200 || !bytes.Contains(body, []byte(`"detectedFormat":"gif"`)) || bytes.Contains(body, []byte(f.root)) {
+	if response.StatusCode != 200 || !bytes.Contains(body, []byte(`"cover":{"detectedFormat":"gif",`)) || bytes.Contains(body, []byte(f.root)) {
 		t.Fatal("GIF detail metadata", string(body))
 	}
 }

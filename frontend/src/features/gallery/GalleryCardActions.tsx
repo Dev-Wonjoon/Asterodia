@@ -31,6 +31,7 @@ interface GalleryCardActionsProps {
     filesLabel?: string
     filesExpanded?: boolean
     onCreateAnimation?: () => void
+    animationEditorLabel?: string
     editorDisabled?: boolean
     readOnly?: boolean
 }
@@ -49,9 +50,11 @@ export function GalleryCardActions({
     onToggleFavorite,
     onOpenFolder,
     onEdit,
-    onUnregister, removalLabel = translate('gallery.deleteOrUnregister'), onView, onDetails, onAdd, addLabel = translate("gallery.album.add"), onEditAlbum, onRemoveFromAlbum, fileOnly = false, onToggleFiles, filesLabel, filesExpanded, onCreateAnimation, editorDisabled, readOnly = false
+    onUnregister, removalLabel = translate('gallery.deleteOrUnregister'), onView, onDetails, onAdd, addLabel = translate("gallery.album.add"), onEditAlbum, onRemoveFromAlbum, fileOnly = false, onToggleFiles, filesLabel, filesExpanded, onCreateAnimation, animationEditorLabel, editorDisabled, readOnly = false
 }: GalleryCardActionsProps): React.JSX.Element {
     useLanguage()
+    const editorLabel = animationEditorLabel ?? translate('gallery.editor.createAnimation')
+    const editorAccessibleName = title + (animationEditorLabel ? ' ' + animationEditorLabel : translate('gallery.createGifOrWebp'))
     useSyncExternalStore(subscribeShortcuts, shortcutVersion)
     const shortcutHint = (id: string) => keyboardShortcuts && shortcutKeys(id) ? { 'data-shortcut': formatShortcut(shortcutKeys(id)), 'aria-keyshortcuts': shortcutAria(shortcutKeys(id)) } : {}
     const [open, setOpen] = useState(false)
@@ -178,9 +181,9 @@ export function GalleryCardActions({
                 <ActionContent icon={<ListPlus className="size-[18px]" />} label={addLabel} />
             </button>}
             {onCreateAnimation && <button type="button" className={iconButton + ' text-[var(--text-muted)]'}
-                disabled={disabled || mutationDisabled || editorDisabled} aria-label={title + translate("gallery.createGifOrWebp")} title={translate("gallery.editor.createAnimation")}
+                disabled={disabled || mutationDisabled || editorDisabled} aria-label={editorAccessibleName} title={editorLabel}
                 onClick={() => { closeMenu(); onCreateAnimation() }}>
-                <ActionContent icon={<Film className="size-[18px]" />} label={translate("gallery.editor.createAnimation")} />
+                <ActionContent icon={<Film className="size-[18px]" />} label={editorLabel} />
             </button>}
             {!readOnly && <button
                 type="button"
@@ -230,7 +233,7 @@ export function GalleryCardActions({
                 >
                     {onView && <button {...shortcutHint('gallery.view')} type="button" role="menuitem" className={menuItem} disabled={disabled} onClick={() => { closeMenu(); onView() }}><Play className="size-4" aria-hidden="true" />{translate("viewer.open")}</button>}
                     {onDetails && <button {...shortcutHint('gallery.details')} type="button" role="menuitem" className={menuItem} onClick={() => { closeMenu(); onDetails() }}><Info className="size-4" aria-hidden="true" />{translate("gallery.action.details")}</button>}
-                    {onCreateAnimation && <button type="button" role="menuitem" className={menuItem} disabled={mutationDisabled || editorDisabled} onClick={() => { closeMenu(); onCreateAnimation() }}><Film className="size-4" aria-hidden="true" />{translate("gallery.editor.createAnimation")}</button>}
+                    {onCreateAnimation && <button type="button" role="menuitem" className={menuItem} disabled={mutationDisabled || editorDisabled} onClick={() => { closeMenu(); onCreateAnimation() }}><Film className="size-4" aria-hidden="true" />{editorLabel}</button>}
                     {onAdd && <button {...shortcutHint('gallery.addToAlbum')} type="button" role="menuitem" className={menuItem} disabled={mutationDisabled} onClick={() => { closeMenu(); onAdd() }}><ListPlus className="size-4" aria-hidden="true" />{translate("gallery.album.add")}</button>}
                     {!fileOnly && onToggleFiles && <button type="button" role="menuitem" className={menuItem} disabled={mutationDisabled} aria-expanded={filesExpanded} onClick={event => { closeMenu(); onToggleFiles(event) }}>{filesExpanded ? <ChevronUp className="size-4" aria-hidden="true" /> : <ChevronDown className="size-4" aria-hidden="true" />}{filesLabel}</button>}
                     {!fileOnly && onEditAlbum && <button type="button" role="menuitem" className={menuItem} disabled={mutationDisabled} onClick={() => { closeMenu(); onEditAlbum() }}><Pencil className="size-4" aria-hidden="true" />{translate("gallery.editAlbum")}</button>}
