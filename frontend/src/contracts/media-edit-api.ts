@@ -82,6 +82,8 @@ export interface EditCreate {
         height: number;
     };
     deleted: number[];
+    frameDurationMs?: number;
+    frameDurations?: Record<number, number>;
     mute: boolean;
     quality?: EditQuality;
     selectionId?: string;

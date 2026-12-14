@@ -216,10 +216,9 @@ it('updates an open viewer without changing its current file, title, or playback
 it('updates an open editor while keeping controls, user titles, and edited values', async () => {
     const host = document.createElement('div'); document.body.append(host)
     const editor = mountMediaEditor(host, {
-        file: { id: 1, title: '갤러리', duration: 10, src: '/fixture.mp4' },
+        file: { id: 1, title: '갤러리', duration: 40, src: '/fixture.mp4' },
         api: { list: async () => ({ ok: true, data: { sessions: [], jobs: [] } }) },
     }); widget = editor
-    document.querySelector<HTMLButtonElement>('.sbe-format-choice')!.click()
     for (let i = 0; i < 6; i++) await Promise.resolve()
     const input = document.querySelector<HTMLInputElement>('input[type="number"]')!
     input.value = '2.5'
@@ -270,6 +269,8 @@ it('translates export settings without rebuilding the modal, player, or selected
 it('translates the format chooser while preserving its buttons, focus, and user video title', () => {
     const host = document.createElement('div'); document.body.append(host)
     widget = mountMediaEditor(host, { file: { id: 1, title: '갤러리', kind: 'video', src: '/source.mp4' }, api: { list: async () => ({ ok: true, data: { sessions: [], jobs: [] } }) } })
+    const changeFormat = [...host.querySelectorAll('button')].find(button => button.textContent === '형식 변경')!
+    changeFormat.click()
     const choice = document.querySelector<HTMLButtonElement>('.sbe-format-choice')!
     expect(choice.textContent).toBe('GIF로 만들기'); expect(document.activeElement).toBe(choice)
     setLanguage('en')

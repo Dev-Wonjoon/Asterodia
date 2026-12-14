@@ -357,6 +357,19 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) api.Result {
 	if !v.Options.QuickVideo && (req.Kind == "trim") != (v.Options.Kind == "trim") {
 		return invalid("준비한 편집 종류와 출력 종류가 다릅니다")
 	}
+	if req.hasFrameTiming() {
+		if req.Kind == "trim" || v.Options.QuickVideo {
+			return invalid("프레임 시간은 프레임 정밀 편집에서 지정하세요")
+		}
+		if req.FrameDurationMS < 0 || req.FrameDurationMS > 0xffffff {
+			return invalid("프레임 시간을 확인하세요")
+		}
+		for frame, ms := range req.FrameDurations {
+			if frame < 0 || frame >= v.FrameCount || ms < 1 || ms > 0xffffff {
+				return invalid("프레임 번호와 프레임 시간을 확인하세요")
+			}
+		}
+	}
 	if req.Kind == "trim" || v.Options.QuickVideo {
 		if _, _, e = trimBounds(v, req); e != nil {
 			return invalid(e.Error())
@@ -367,10 +380,10 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) api.Result {
 	} else if req.TrimStart != nil || req.TrimEnd != nil {
 		return invalid("영상 자르기 시간은 영상 출력에서만 지정하세요")
 	}
-	if req.Kind == "gif" && !v.Options.NativeVideo && !v.Options.NativeWebP && !v.Options.QuickVideo && v.Options.FPS > 100 {
+	if req.Kind == "gif" && !req.hasFrameTiming() && !v.Options.NativeVideo && !v.Options.NativeWebP && !v.Options.QuickVideo && v.Options.FPS > 100 {
 		return invalid("GIF의 시간 단위로는 100FPS 초과를 표현할 수 없습니다. WebP를 선택하거나 새 자료의 FPS를 조정하세요.")
 	}
-	if req.Kind == "webp" && v.Options.FPS > 1000 {
+	if req.Kind == "webp" && !req.hasFrameTiming() && v.Options.FPS > 1000 {
 		return invalid("WebP의 시간 단위로는 1000FPS 초과를 표현할 수 없습니다. 새 자료의 FPS를 조정하세요.")
 	}
 	if req.Kind != "trim" {
@@ -405,11 +418,15 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) api.Result {
 		}
 	}
 	if req.Kind != "trim" && !v.Options.QuickVideo {
-		first, end, _, factory, planErr := s.framePlan(v, req)
+		first, end, count, factory, planErr := s.framePlan(v, req)
 		if planErr != nil {
 			return invalid(planErr.Error())
 		}
-		if req.Kind == "gif" && (v.Options.NativeVideo || v.Options.NativeWebP) {
+		if req.hasFrameTiming() {
+			if _, _, _, _, err := s.editedFrameTiming(ctx, v, req, first, end, count, factory()); err != nil {
+				return invalid(err.Error())
+			}
+		} else if req.Kind == "gif" && (v.Options.NativeVideo || v.Options.NativeWebP) {
 			timeline, err := s.timing(v)
 			if err != nil {
 				return fail(err)

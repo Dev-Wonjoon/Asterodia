@@ -43,8 +43,20 @@ type AnimationRequest struct {
 	NativeWebP      bool
 	DelayRate       int
 	Delays          []int
+	OutputDelays    []int // Output ticks in retained frame order, including the final frame.
 	Duration        float64
 	PictureSequence bool
+}
+
+func (r AnimationRequest) frameDelay(source, output int) (int, bool) {
+	delays, index := r.Delays, source
+	if len(r.OutputDelays) != 0 {
+		delays, index = r.OutputDelays, output
+	}
+	if index < 0 || index >= len(delays) {
+		return 0, false
+	}
+	return delays[index], true
 }
 
 func frameFilter(fps, count int) string {
@@ -161,7 +173,7 @@ func (e VideoEditor) animationPass(ctx context.Context, req AnimationRequest, di
 		decode = []string{"-ss", number(req.Start), "-t", number(req.End - req.Start), "-protocol_whitelist", "file,pipe", "-i", req.Source, "-map", "0:V:0", "-an", "-sn", "-dn", "-vf", filter, "-fps_mode", "passthrough", "-frames:v", strconv.Itoa(req.FrameCount - req.FirstFrame), "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"}
 	}
 	inputFPS := req.FPS
-	if req.NativeVideo || req.NativeWebP {
+	if req.NativeVideo || req.NativeWebP || len(req.OutputDelays) != 0 {
 		inputFPS = 100
 	} // Exact delays are applied by the GIF/WebP container writer.
 	input := []string{"-f", "rawvideo", "-pixel_format", pixelFormat, "-video_size", fmt.Sprintf("%dx%d", req.Crop.Width, req.Crop.Height), "-framerate", strconv.Itoa(inputFPS), "-i", "pipe:0"}
@@ -183,6 +195,9 @@ func (e VideoEditor) animationPass(ctx context.Context, req AnimationRequest, di
 	duration := float64(req.ExpectedFrames) / float64(req.FPS)
 	if req.NativeGIF || req.NativeVideo || req.NativeWebP {
 		duration = req.Duration
+	}
+	if len(req.OutputDelays) != 0 {
+		duration = float64(req.ExpectedFrames) / float64(inputFPS)
 	}
 	err := e.streamRun(ctx, dir, append(input, encoderArgs...), reader, req.Output, duration, progress)
 	reader.Close()
@@ -266,7 +281,9 @@ func (e VideoEditor) Animation(ctx context.Context, req AnimationRequest, destin
 		return err
 	}
 	dir := filepath.Dir(destination)
-	if (req.NativeVideo || req.NativeWebP) && req.Format == "gif" {
+	customTiming := len(req.OutputDelays) != 0
+	exactTiming := customTiming || req.NativeGIF || req.NativeVideo || req.NativeWebP
+	if !customTiming && (req.NativeVideo || req.NativeWebP) && req.Format == "gif" {
 		var err error
 		req, err = videoGIFTiming(ctx, req)
 		if err != nil {
@@ -274,14 +291,14 @@ func (e VideoEditor) Animation(ctx context.Context, req AnimationRequest, destin
 		}
 	}
 	lastDelay := 0
-	if req.NativeGIF || req.NativeVideo || req.NativeWebP {
+	if exactTiming {
 		req.Duration, lastDelay, err = gifTiming(ctx, req)
 		if err != nil {
 			return err
 		}
 	}
 	if req.Format == "webp" {
-		if req.NativeGIF || req.NativeVideo || req.NativeWebP {
+		if exactTiming {
 			return e.gifWebP(ctx, req, destination, q, progress)
 		}
 		level := 4
@@ -347,7 +364,7 @@ func (e VideoEditor) Animation(ctx context.Context, req AnimationRequest, destin
 		dither = "bayer:bayer_scale=3"
 	}
 	second := []string{"-i", palette, "-filter_complex", "[0:v][1:v]paletteuse=dither=" + dither, "-loop", "0", "-gifflags", "-offsetting", "-threads", "2", destination}
-	if req.NativeGIF || req.NativeVideo || req.NativeWebP {
+	if exactTiming {
 		second = []string{"-i", palette, "-filter_complex", "[0:v][1:v]paletteuse=dither=" + dither, "-fps_mode", "passthrough", "-enc_time_base", "1:100", "-frames:v", strconv.Itoa(req.ExpectedFrames), "-final_delay", strconv.Itoa(lastDelay), "-loop", "0", "-gifflags", "-offsetting", "-threads", "2", destination}
 	}
 	err = e.animationPass(ctx, req, dir, second, func(p int) {
@@ -358,7 +375,7 @@ func (e VideoEditor) Animation(ctx context.Context, req AnimationRequest, destin
 	if err != nil {
 		return err
 	}
-	if req.NativeGIF || req.NativeVideo || req.NativeWebP {
+	if exactTiming {
 		return fixGIFDelays(ctx, destination, req)
 	}
 	return nil
