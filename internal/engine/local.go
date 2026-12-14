@@ -99,6 +99,15 @@ func (i LocalInspector) image(ctx context.Context, path string, decode, extra []
 func (i LocalInspector) Inspect(ctx context.Context, path, kind string) (LocalMetadata, error) {
 	metadata := LocalMetadata{Kind: kind}
 	if kind == "image" {
+		if imageCoder(path) == "WEBP" {
+			animated, err := inspectAnimatedWebP(ctx, path)
+			if err != nil {
+				return metadata, err
+			}
+			if animated != nil {
+				return *animated, nil
+			}
+		}
 		out, err := i.image(ctx, path, nil, []string{"-format", "%m %w %h", "info:"})
 		if err != nil {
 			return metadata, err

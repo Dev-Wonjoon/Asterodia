@@ -113,6 +113,12 @@ jobs:
       - name: Build verified Windows arm64 executable
         shell: pwsh
         run: ./tools/prepare-release.ps1 -Arch arm64
+      # This job gates packaging even when the x64 CI artifact is reused.
+      - name: Verify live engine downloads and SHA-256
+        shell: pwsh
+        env:
+          ASTERODIA_VERIFY_ENGINE_DOWNLOADS: '1'
+        run: go test ./internal/engine -run '^TestReleaseEngineDownloads$' -count=1 -v
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-windows-arm64

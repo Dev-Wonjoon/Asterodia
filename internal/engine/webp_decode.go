@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/webp"
@@ -19,8 +20,8 @@ import (
 
 type webpSourceFrame struct {
 	webpFrame
-	x, y, delay      int
-	dispose, replace bool
+	x, y, delay                     int
+	dispose, replace, hasAlphaChunk bool
 }
 type webpSource struct {
 	width, height int
@@ -60,7 +61,7 @@ func readWebPSource(ctx context.Context, f *os.File) (webpSource, error) {
 		switch string(chunk[:4]) {
 		case "VP8X":
 			var data [10]byte
-			if length != 10 {
+			if length != 10 || result.width != 0 {
 				return result, fmt.Errorf("WebP 캔버스 정보가 올바르지 않습니다")
 			}
 			if _, err = f.ReadAt(data[:], start); err != nil {
@@ -79,14 +80,22 @@ func readWebPSource(ctx context.Context, f *os.File) (webpSource, error) {
 			result.background = color.NRGBA{R: data[2], G: data[1], B: data[0], A: data[3]}
 			animationHeader = true
 		case "ANMF":
-			var data [16]byte
+			var data [20]byte // Frame header followed by the first subchunk tag.
 			if !animated || !animationHeader || length < 24 || len(result.frames) >= 1000000 {
 				return result, fmt.Errorf("WebP 프레임 정보가 올바르지 않습니다")
 			}
 			if _, err = f.ReadAt(data[:], start); err != nil {
 				return result, err
 			}
-			frame := webpSourceFrame{webpFrame: webpFrame{offset: start + 16, length: length - 16, width: uint24(data[6:9]) + 1, height: uint24(data[9:12]) + 1}, x: uint24(data[:3]) * 2, y: uint24(data[3:6]) * 2, delay: max(1, uint24(data[12:15])), dispose: data[15]&1 != 0, replace: data[15]&2 != 0}
+			frame := webpSourceFrame{
+				webpFrame:     webpFrame{offset: start + 16, length: length - 16, width: uint24(data[6:9]) + 1, height: uint24(data[9:12]) + 1},
+				x:             uint24(data[:3]) * 2,
+				y:             uint24(data[3:6]) * 2,
+				delay:         max(1, uint24(data[12:15])),
+				dispose:       data[15]&1 != 0,
+				replace:       data[15]&2 != 0,
+				hasAlphaChunk: string(data[16:20]) == "ALPH",
+			}
 			if frame.x > result.width-frame.width || frame.y > result.height-frame.height || data[15]&0xfc != 0 {
 				return result, fmt.Errorf("WebP 프레임이 캔버스 밖에 있습니다")
 			}
@@ -110,6 +119,48 @@ func readWebPSource(ctx context.Context, f *os.File) (webpSource, error) {
 		return result, fmt.Errorf("WebP 크기와 프레임 수를 확인하세요")
 	}
 	return result, nil
+}
+
+// Verify each animation frame without retaining a decoded image list in the pixel cache.
+func inspectAnimatedWebP(ctx context.Context, path string) (*LocalMetadata, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var header [21]byte
+	if _, err = f.ReadAt(header[:], 0); err != nil {
+		if err == io.EOF {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if string(header[:4]) != "RIFF" || string(header[8:16]) != "WEBPVP8X" || header[20]&2 == 0 {
+		return nil, nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	source, err := readWebPSource(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	w, h := source.width, source.height
+	if w > 20_000 || h > 20_000 || int64(w)*int64(h) > 40_000_000 {
+		return nil, fmt.Errorf("이미지 크기가 처리 한도를 초과했습니다")
+	}
+	for n, frame := range source.frames {
+		if err = ctx.Err(); err != nil {
+			return nil, err
+		}
+		if _, err = webp.Decode(webpSourceReader(f, frame)); err != nil {
+			return nil, fmt.Errorf("WebP 프레임 %d 디코딩 실패: %w", n+1, err)
+		}
+	}
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+	return &LocalMetadata{Kind: "image", Format: "webp", Width: &w, Height: &h}, nil
 }
 
 func ReadWebPTimeline(ctx context.Context, path string) (GIFTimeline, error) {
@@ -138,7 +189,9 @@ func webpSourceReader(f *os.File, frame webpSourceFrame) io.Reader {
 	binary.LittleEndian.PutUint32(header[4:8], uint32(22+frame.length))
 	copy(header[8:], "WEBPVP8X")
 	binary.LittleEndian.PutUint32(header[16:20], 10)
-	header[20] = 0x10
+	if frame.hasAlphaChunk {
+		header[20] = 0x10
+	}
 	put24(header[24:27], frame.width-1)
 	put24(header[27:30], frame.height-1)
 	return io.MultiReader(bytes.NewReader(header[:]), io.NewSectionReader(f, frame.offset, frame.length))
