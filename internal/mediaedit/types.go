@@ -36,6 +36,7 @@ type CreateRequest struct {
 	Deleted         []int                   `json:"deleted"`
 	FrameDurationMS int                     `json:"frameDurationMs,omitempty"`
 	FrameDurations  map[int]int             `json:"frameDurations,omitempty"`
+	SpeedPercent    int                     `json:"speedPercent,omitempty"`
 	Mute            bool                    `json:"mute"`
 	Quality         engine.AnimationQuality `json:"quality"`
 	Color           *engine.AnimationColor  `json:"color,omitempty"`
@@ -45,7 +46,7 @@ type CreateRequest struct {
 }
 
 func (r CreateRequest) hasFrameTiming() bool {
-	return r.FrameDurationMS != 0 || len(r.FrameDurations) != 0
+	return r.FrameDurationMS != 0 || len(r.FrameDurations) != 0 || r.SpeedPercent != 0
 }
 
 type Request struct {

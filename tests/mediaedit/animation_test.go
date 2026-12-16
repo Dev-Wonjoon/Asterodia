@@ -409,20 +409,24 @@ func TestEditedFrameDurationsInGIFAndWebP(t *testing.T) {
 		format     string
 		rangeEnd   int
 		defaultMS  int
+		speed      int
 		wantDelays []int
 	}{
-		{"sampled GIF", sampled, "gif", 5, 125, []int{13, 13, 34}},
-		{"sampled WebP", sampled, "webp", 5, 125, []int{125, 125, 335}},
-		{"native GIF", native, "gif", 5, 0, []int{10, 10, 34}},
-		{"native WebP", native, "webp", 5, 0, []int{100, 100, 335}},
-		{"single GIF frame", sampled, "gif", 2, 125, []int{13}},
-		{"single WebP frame", sampled, "webp", 2, 125, []int{125}},
+		{"sampled GIF", sampled, "gif", 5, 125, 0, []int{13, 13, 34}},
+		{"sampled WebP", sampled, "webp", 5, 125, 0, []int{125, 125, 335}},
+		{"native GIF", native, "gif", 5, 0, 0, []int{10, 10, 34}},
+		{"native WebP", native, "webp", 5, 0, 0, []int{100, 100, 335}},
+		{"single GIF frame", sampled, "gif", 2, 125, 0, []int{13}},
+		{"single WebP frame", sampled, "webp", 2, 125, 0, []int{125}},
+		{"half speed GIF", sampled, "gif", 5, 125, 50, []int{25, 25, 67}},
+		{"one and a half speed WebP", native, "webp", 5, 0, 150, []int{67, 66, 223}},
+		{"double speed GIF", native, "gif", 5, 0, 200, []int{5, 5, 17}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			req := mediaedit.CreateRequest{
 				RequestID: uuid.NewString(), SessionID: test.session.ID, Kind: test.format,
 				RangeStart: 1, RangeEnd: test.rangeEnd, Deleted: []int{2}, Crop: engine.EditCrop{Width: 160, Height: 120},
-				FrameDurationMS: test.defaultMS, FrameDurations: map[int]int{0: 500, 2: 200, 4: 335},
+				FrameDurationMS: test.defaultMS, FrameDurations: map[int]int{0: 500, 2: 200, 4: 335}, SpeedPercent: test.speed,
 			}
 			job := success[mediaedit.Job](t, f.service.Create(t.Context(), req))
 			f.waitJob(t, job.ID, "completed")
@@ -437,10 +441,10 @@ func TestEditedFrameDurationsInGIFAndWebP(t *testing.T) {
 			}
 		})
 	}
-	t.Run("preview uses edited timing", func(t *testing.T) {
+	t.Run("preview uses scaled timing and caps at two seconds", func(t *testing.T) {
 		req := mediaedit.CreateRequest{
 			RequestID: uuid.NewString(), SessionID: sampled.ID, Kind: "gif", Preview: true, PreviewStart: 1,
-			Crop: engine.EditCrop{Width: 160, Height: 120}, FrameDurationMS: 750,
+			Crop: engine.EditCrop{Width: 160, Height: 120}, FrameDurationMS: 750, SpeedPercent: 50,
 		}
 		job := success[mediaedit.Job](t, f.service.Create(t.Context(), req))
 		f.waitJob(t, job.ID, "completed")
@@ -450,7 +454,7 @@ func TestEditedFrameDurationsInGIFAndWebP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := []int{75, 75, 50}; !slices.Equal(preview.Delay, want) {
+		if want := []int{150, 50}; !slices.Equal(preview.Delay, want) {
 			t.Fatalf("preview delays %v, want %v", preview.Delay, want)
 		}
 	})
@@ -464,7 +468,7 @@ func TestExportColorsPreserveAnimationTimingAndTransparency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	color := &engine.AnimationColor{Brightness: -40, Saturation: 0}
+	contrast, gamma := 160, 125
 	save := func(t *testing.T, session mediaedit.Session, format string, adjustment *engine.AnimationColor) mediaedit.Job {
 		t.Helper()
 		job := success[mediaedit.Job](t, f.service.Create(ctx, mediaedit.CreateRequest{
@@ -473,7 +477,7 @@ func TestExportColorsPreserveAnimationTimingAndTransparency(t *testing.T) {
 		}))
 		return f.waitJob(t, job.ID, "completed")
 	}
-	check := func(t *testing.T, job mediaedit.Job) {
+	check := func(t *testing.T, job mediaedit.Job, grayscale, applyGamma bool) {
 		t.Helper()
 		path := success[string](t, f.service.ResultPath(ctx, mediaedit.Request{ID: job.ID}))
 		adjusted, err := gif.DecodeAll(bytes.NewReader(readFile(t, path)))
@@ -483,27 +487,47 @@ func TestExportColorsPreserveAnimationTimingAndTransparency(t *testing.T) {
 		if !slices.Equal(adjusted.Delay, original.Delay) {
 			t.Fatalf("frame delays %v, want %v", adjusted.Delay, original.Delay)
 		}
+		if len(adjusted.Image) != len(original.Image) {
+			t.Fatalf("got %d frames, want %d", len(adjusted.Image), len(original.Image))
+		}
 		for n, frame := range adjusted.Image {
 			r, g, b, _ := original.Image[n].At(80, 60).RGBA()
-			want := math.Round(0.6 * (0.213*float64(r>>8) + 0.715*float64(g>>8) + 0.072*float64(b>>8)))
+			want := [3]float64{float64(r >> 8), float64(g >> 8), float64(b >> 8)}
+			if grayscale {
+				gray := 0.6 * (0.213*want[0] + 0.715*want[1] + 0.072*want[2])
+				want = [3]float64{gray, gray, gray}
+			}
 			red, green, blue, alpha := frame.At(80, 60).RGBA()
-			if red != green || green != blue || alpha != 0xffff || math.Abs(float64(red>>8)-want) > 2 {
-				t.Fatalf("frame %d got RGBA %d/%d/%d/%d, want gray near %g", n, red>>8, green>>8, blue>>8, alpha>>8, want)
+			if alpha != 0xffff {
+				t.Fatalf("frame %d lost opacity", n)
+			}
+			for channel, actual := range [3]uint32{red, green, blue} {
+				expected := max(0, min(255, 1.6*(want[channel]-127.5)+127.5))
+				if applyGamma {
+					expected = 255 * math.Pow(expected/255, 0.8)
+				}
+				if math.Abs(float64(actual>>8)-expected) > 3 {
+					t.Fatalf("frame %d channel %d got %d, want near %.1f", n, channel, actual>>8, expected)
+				}
 			}
 			if _, _, _, a := frame.At(0, 0).RGBA(); a != 0 {
 				t.Fatalf("frame %d lost transparency", n)
 			}
 		}
 	}
-	t.Run("GIF", func(t *testing.T) {
-		check(t, save(t, source, "gif", color))
+	t.Run("GIF with contrast alone", func(t *testing.T) {
+		adjustment := &engine.AnimationColor{Saturation: 100, Contrast: &contrast}
+		check(t, save(t, source, "gif", adjustment), false, false)
+		adjustment.Gamma = &gamma
+		check(t, save(t, source, "gif", adjustment), false, true)
 	})
 	t.Run("WebP", func(t *testing.T) {
 		originalWebP := save(t, source, "webp", nil)
 		f.fileID = *originalWebP.ResultFileID
-		adjustedWebP := save(t, prepareWholeVideo(t, f, "webp"), "webp", color)
+		adjustment := &engine.AnimationColor{Brightness: -40, Saturation: 0, Contrast: &contrast, Gamma: &gamma}
+		adjustedWebP := save(t, prepareWholeVideo(t, f, "webp"), "webp", adjustment)
 		f.fileID = *adjustedWebP.ResultFileID
-		check(t, save(t, prepareWholeVideo(t, f, "webp"), "gif", nil))
+		check(t, save(t, prepareWholeVideo(t, f, "webp"), "gif", nil), true, true)
 	})
 }
 

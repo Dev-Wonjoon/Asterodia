@@ -380,9 +380,10 @@ export function mountMediaEditor(host, options) {
     let frameSelectionBase = new FrameRanges(), framePointer = null, frameScroll = null, suppressFrameClick = false, frameClickTimer;
     let crop = null, appliedCrop = null, clipStart = 0, clipEnd = 0, deleted = new FrameRanges(), undo = [], redo = [], playing = false, playbackVersion = 0, playTimer, pollTimer, reading = false;
     const maxFrameDurationMs = 0xffffff;
-    let frameDurationMs = 0, frameDurations = {};
-    const defaultColor = { brightness: 0, saturation: 100 };
-    let color = defaultColor, colorBeforeChange = null;
+    const frameSpeedOptions = [50, 100, 150, 200];
+    let frameDurationMs = 0, frameDurations = {}, speedPercent = 100;
+    const defaultColor = { brightness: 0, saturation: 100, contrast: 100, gamma: 100 };
+    let color = defaultColor, colorBeforeChange = null, showingBeforeColor = false;
     let lookAheadVersion = 0, aheadPage = null;
     let prepareRetry = null, createRetry = null, sessions = [], jobs = [], selectedJob = null, pointer = null, paintSerial = 0;
     const previewJobs = new Map();
@@ -455,18 +456,30 @@ export function mountMediaEditor(host, options) {
             report(translate("editor.browserStorageIsFullCouldNotSaveTheEditing"), true);
         }
     }
-    function snapshot() { return { crop: { ...crop }, appliedCrop: appliedCrop ? { ...appliedCrop } : null, clipStart, clipEnd, deleted: deleted.toJSON().map(r => ({ ...r })), frameDurationMs, frameDurations, color }; }
+    function snapshot() {
+        return {
+            crop: { ...crop }, appliedCrop: appliedCrop ? { ...appliedCrop } : null, clipStart, clipEnd,
+            deleted: deleted.toJSON().map(r => ({ ...r })), frameDurationMs, frameDurations, speedPercent, color,
+        };
+    }
     function restoreColor(value) {
         colorBeforeChange = null;
+        showingBeforeColor = false;
         color = {
             brightness: Number.isInteger(value?.brightness) ? clamp(value.brightness, -100, 100) : defaultColor.brightness,
             saturation: Number.isInteger(value?.saturation) ? clamp(value.saturation, 0, 200) : defaultColor.saturation,
+            contrast: Number.isInteger(value?.contrast) ? clamp(value.contrast, 100, 200) : defaultColor.contrast,
+            gamma: Number.isInteger(value?.gamma) ? clamp(value.gamma, 50, 200) : defaultColor.gamma,
         };
     }
-    function sameColor(left, right) { return left.brightness === right.brightness && left.saturation === right.saturation; }
+    function sameColor(left, right) {
+        return left.brightness === right.brightness && left.saturation === right.saturation &&
+            left.contrast === right.contrast && left.gamma === right.gamma;
+    }
     function validFrameDuration(ms) { return Number.isInteger(ms) && ms >= 1 && ms <= maxFrameDurationMs; }
     function restoreFrameTiming(value) {
         frameDurationMs = validFrameDuration(value.frameDurationMs) ? value.frameDurationMs : 0;
+        speedPercent = frameSpeedOptions.includes(value.speedPercent) ? value.speedPercent : 100;
         frameDurations = Object.fromEntries(Object.entries(value.frameDurations || {}).filter(([key, ms]) => {
             const n = Number(key);
             return Number.isInteger(n) && n >= 0 && n < session.frameCount && String(n) === key && validFrameDuration(ms);
@@ -515,6 +528,7 @@ export function mountMediaEditor(host, options) {
     player.append(playerModes, playerViewport); playerHome.append(player); sourceSurface.append(playerHome);
     function setPlayerMode(mode) {
         source?.pause(); stopPlayback(); actualPreview = false; playerMode = mode;
+        if (mode !== 'result') showingBeforeColor = false;
         if (session?.options.quickVideo) quickCrop = mode === 'edit';
         sync(); scheduleLayout();
     }
@@ -950,21 +964,71 @@ export function mountMediaEditor(host, options) {
     const colorSliders = {
         brightness: colorSlider('brightness', -100, 100),
         saturation: colorSlider('saturation', 0, 200),
+        contrast: colorSlider('contrast', 100, 200),
+        gamma: colorSlider('gamma', 50, 200),
     };
+    const colorButtons = node('div', undefined, 'sbe-color-buttons');
+    colorControls.append(colorButtons);
     const resetColor = button(() => translate('editor.color.reset'), () => {
         const before = colorBeforeChange || snapshot();
         colorBeforeChange = null;
         color = defaultColor;
         showColorPreview();
         if (!sameColor(before.color, color)) remember(before);
-    }, colorControls);
+    }, colorButtons);
+    const compareColor = button(() => translate('editor.color.compare'), event => {
+        if (event.detail === 0) setColorComparison(!showingBeforeColor);
+    }, colorButtons);
+    compareColor.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || !event.isPrimary) return;
+        compareColor.setPointerCapture?.(event.pointerId);
+        setColorComparison(true);
+    });
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) {
+        compareColor.addEventListener(event, () => setColorComparison(false));
+    }
+    for (const event of ['keydown', 'keyup']) {
+        compareColor.addEventListener(event, key => {
+            if (key.key !== ' ' && key.key !== 'Enter') return;
+            key.preventDefault();
+            key.stopPropagation();
+            setColorComparison(key.type === 'keydown');
+        });
+    }
+    function setColorComparison(active) {
+        if (showingBeforeColor === active) return;
+        showingBeforeColor = active;
+        if (active && (playerMode !== 'result' || actualPreview)) setPlayerMode('result');
+        else syncColorControls();
+    }
+    const svgNamespace = 'http://www.w3.org/2000/svg';
+    const colorFilterSVG = doc.createElementNS(svgNamespace, 'svg');
+    colorFilterSVG.classList.add('sbe-color-filter');
+    colorFilterSVG.setAttribute('aria-hidden', 'true');
+    colorFilterSVG.setAttribute('width', '0');
+    colorFilterSVG.setAttribute('height', '0');
+    const gammaFilter = doc.createElementNS(svgNamespace, 'filter');
+    gammaFilter.id = 'sbe-gamma-' + crypto.randomUUID();
+    gammaFilter.setAttribute('color-interpolation-filters', 'sRGB');
+    const gammaTransfer = doc.createElementNS(svgNamespace, 'feComponentTransfer');
+    const gammaChannels = ['R', 'G', 'B'].map(channel => {
+        const component = doc.createElementNS(svgNamespace, 'feFunc' + channel);
+        component.setAttribute('type', 'gamma');
+        gammaTransfer.append(component);
+        return component;
+    });
+    gammaFilter.append(gammaTransfer);
+    colorFilterSVG.append(gammaFilter);
+    dialog.append(colorFilterSVG);
     function colorSlider(key, min, max) {
-        const label = node('label', () => translate('editor.color.' + key));
+        const label = node('label');
+        const name = node('span', () => translate('editor.color.' + key), 'sbe-color-label');
         const slider = node('input');
         slider.type = 'range'; slider.min = String(min); slider.max = String(max); slider.step = '1';
         bindAttribute(slider, 'aria-label', () => translate('editor.color.' + key));
-        const value = node('span'); value.setAttribute('aria-hidden', 'true');
-        label.append(slider, value);
+        const value = node('span', undefined, 'sbe-color-value');
+        value.setAttribute('aria-hidden', 'true');
+        label.append(name, slider, value);
         colorControls.append(label);
         function apply() {
             const target = slider.valueAsNumber;
@@ -991,8 +1055,20 @@ export function mountMediaEditor(host, options) {
             slider.disabled = busy;
             value.textContent = label;
         }
-        resetColor.disabled = busy || sameColor(color, defaultColor);
-        previewCanvas.style.filter = sameColor(color, defaultColor) ? '' : `saturate(${color.saturation}%) brightness(${100 + color.brightness}%)`;
+        const neutral = sameColor(color, defaultColor);
+        resetColor.disabled = compareColor.disabled = busy || neutral;
+        if (compareColor.disabled) showingBeforeColor = false;
+        compareColor.setAttribute('aria-pressed', String(showingBeforeColor));
+        if (neutral || showingBeforeColor) {
+            previewCanvas.style.filter = '';
+            return;
+        }
+        let filter = `saturate(${color.saturation}%) brightness(${100 + color.brightness}%) contrast(${color.contrast}%)`;
+        if (color.gamma !== 100) {
+            for (const channel of gammaChannels) channel.setAttribute('exponent', String(100 / color.gamma));
+            filter += ` url(#${gammaFilter.id})`;
+        }
+        previewCanvas.style.filter = filter;
     }
     function showColorPreview() {
         if (playerMode !== 'result' || actualPreview) setPlayerMode('result');
@@ -1064,6 +1140,25 @@ export function mountMediaEditor(host, options) {
     bulkDuration.addEventListener('keydown', event => {
         if (event.key === 'Enter' && !isComposing(event)) { event.preventDefault(); applyBulkDuration.click(); }
     });
+    const speedLabel = node('label', () => translate('editor.frameTiming.speed'), 'sbe-frame-speed');
+    const frameSpeed = node('select');
+    for (const percent of frameSpeedOptions) {
+        const option = node('option', () => translate('editor.frameTiming.speedValue', {
+            speed: new Intl.NumberFormat(getLocale()).format(percent / 100),
+        }));
+        option.value = String(percent);
+        frameSpeed.append(option);
+    }
+    frameSpeed.value = String(speedPercent);
+    frameSpeed.addEventListener('change', () => {
+        const value = Number(frameSpeed.value);
+        if (!frameSpeedOptions.includes(value) || value === speedPercent) return;
+        const before = snapshot();
+        speedPercent = value;
+        remember(before);
+    });
+    speedLabel.append(frameSpeed);
+    bulkTiming.append(speedLabel);
     frameAside.append(bulkTiming);
     frameAside.append(grid);
     const paging = node('div', undefined, 'sbe-actions');
@@ -1085,7 +1180,7 @@ export function mountMediaEditor(host, options) {
         const version = ++playbackVersion;
         bindText(play, () => translate("editor.stopPlayback"));
         let n = current, originalTiming = 0;
-        const customTiming = Object.keys(frameDurations).some(n => retainsFrame(Number(n)));
+        const customTiming = speedPercent !== 100 || Object.keys(frameDurations).some(n => retainsFrame(Number(n)));
         async function tick() {
             if (!playing || dead || version !== playbackVersion)
                 return;
@@ -1113,7 +1208,7 @@ export function mountMediaEditor(host, options) {
                 if (edited) {
                     ms = outputFrameDuration(edited);
                 } else if (customTiming) {
-                    const next = originalTiming + ms;
+                    const next = originalTiming + scaledFrameDuration(ms);
                     ms = roundedFrameDuration(next) - roundedFrameDuration(originalTiming);
                     originalTiming = next;
                 }
@@ -1471,6 +1566,7 @@ export function mountMediaEditor(host, options) {
             ...(timed ? { trimStart: frameTime(clipStart), trimEnd: frameTime(clipEnd) } : {}),
             ...(!timed && frameDurationMs ? { frameDurationMs } : {}),
             ...(Object.keys(durations).length ? { frameDurations: durations } : {}),
+            ...(!timed && speedPercent !== 100 ? { speedPercent } : {}),
             ...(format !== 'trim' && !sameColor(color, defaultColor) ? { color } : {}),
             deleted: [], mute: mute.checked, quality: qualityValue(),
         };
@@ -1633,6 +1729,7 @@ export function mountMediaEditor(host, options) {
         frameActions.hidden = !ready || actualPreview || Boolean(timed && !source);
         previousFrame.hidden = nextFrame.hidden = Boolean(timed);
         colorControls.hidden = !ready || trim || exportDialog.open || Boolean(timed && !source);
+        if (colorControls.hidden || currentTab !== 'edit') showingBeforeColor = false;
         syncColorControls();
         play.disabled = !ready;
         if (timed) {
@@ -1961,7 +2058,8 @@ export function mountMediaEditor(host, options) {
         const unit = kind.value === 'gif' ? 10 : 1;
         return Math.round(ms / unit) * unit;
     }
-    function outputFrameDuration(ms) { return Math.max(kind.value === 'gif' ? 10 : 1, roundedFrameDuration(ms)); }
+    function scaledFrameDuration(ms) { return ms * 100 / speedPercent; }
+    function outputFrameDuration(ms) { return Math.max(kind.value === 'gif' ? 10 : 1, roundedFrameDuration(scaledFrameDuration(ms))); }
     function retainsFrame(n) { return n >= clipStart && n < clipEnd && !deleted.has(n); }
     function frameDurationValue(n) {
         const ms = (frameDurations[n] ?? frameDurationMs) || originalFrameDuration(n);
@@ -2204,7 +2302,7 @@ export function mountMediaEditor(host, options) {
     function editedRetainedDuration() {
         if (timeMode(session)) return null;
         const overrides = Object.entries(frameDurations).filter(([n]) => retainsFrame(Number(n)));
-        if (!frameDurationMs && !overrides.length) return null;
+        if (speedPercent === 100 && !frameDurationMs && !overrides.length) return null;
         const unchanged = retainedCount() - overrides.length;
         const explicit = overrides.reduce((sum, [, ms]) => sum + outputFrameDuration(ms), 0);
         if (!unchanged) return { seconds: explicit / 1000 };
@@ -2216,7 +2314,8 @@ export function mountMediaEditor(host, options) {
             if (duration !== null) replaced += duration;
             else { known = false; void requestTiming(Number(n)); }
         }
-        return { seconds: known ? (explicit + roundedFrameDuration(Math.max(0, original * 1000 - replaced))) / 1000 : null };
+        const sourceMs = scaledFrameDuration(Math.max(0, original * 1000 - replaced));
+        return { seconds: known ? (explicit + roundedFrameDuration(sourceMs)) / 1000 : null };
     }
     function syncSummary() {
         if (!session) return;
@@ -2314,6 +2413,8 @@ export function mountMediaEditor(host, options) {
         grid.hidden = frameSelectionCount.hidden = paging.hidden = !frameEditing;
         bulkTiming.hidden = !frameEditing;
         bulkDuration.disabled = busy;
+        frameSpeed.disabled = busy;
+        frameSpeed.value = String(speedPercent);
         applyBulkDuration.disabled = busy || !validFrameDuration(bulkDuration.valueAsNumber);
         const frameError = preciseError || !preciseRequest && session?.error;
         framePreparationProgress.hidden = Boolean(frameError) || !preciseRequest && session && !active(session.state);

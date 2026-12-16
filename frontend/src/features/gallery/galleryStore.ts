@@ -83,6 +83,10 @@ function emptyList(): GallerySnapshot['list'] {
     }
 }
 
+function galleryRowKey(media: MediaSummaryDto): string {
+    return media.galleryFile ? `album:${media.id}:file:${media.galleryFile.id}` : `album:${media.id}`
+}
+
 export function createGalleryStore(
     api: MediaApi,
     options: {
@@ -94,6 +98,7 @@ export function createGalleryStore(
         sort?: import('@contracts/media-v2').GallerySort
         descending?: boolean
         details?: boolean
+        reuseTotalOnAppend?: boolean
     } = {}
 ) {
     const favoritesOnly = options.favoritesOnly ?? false
@@ -201,7 +206,11 @@ export function createGalleryStore(
         const refreshCount = Math.max(pageSize, refreshCountOverride ?? previous.nextOffset)
 
         let offset = append ? previous.nextOffset : 0
-        const rows = append ? [...previous.page.data] : []
+        const knownTotal = append && expandAlbums && options.reuseTotalOnAppend && offset > 0 ? previous.page.total : undefined
+        const byId = new Map<string, MediaSummaryDto>()
+        if (append) {
+            for (const row of previous.page.data) byId.set(galleryRowKey(row), row)
+        }
 
         let total = previous.page.total
         let hasNextPage = false
@@ -250,6 +259,7 @@ export function createGalleryStore(
                 api.list({
                     limit: pageSize,
                     ...(refreshWindow > pageSize ? { refreshCount: refreshWindow } : {}),
+                    ...(knownTotal !== undefined ? { knownTotal } : {}),
                     offset,
                     favoritesOnly,
                     filter: requestedFilter,
@@ -284,18 +294,22 @@ export function createGalleryStore(
                 })
             }
 
-            rows.push(...page.data)
-            offset += page.data.length
+            const end = offset + page.data.length
+            if (knownTotal !== undefined) {
+                const countChanged = page.hasNextPage ? end >= knownTotal : end !== knownTotal
+                if (countChanged || page.data.some(row => byId.has(galleryRowKey(row)))) {
+                    // The old offset may no longer describe the same results. Recount
+                    // and replace the range, including the page the user asked for.
+                    return loadList('refresh', internal, offset + pageSize)
+                }
+            }
 
-            total = page.total
+            for (const row of page.data) byId.set(galleryRowKey(row), row)
+            offset = end
+
+            total = knownTotal ?? page.total
             hasNextPage = page.hasNextPage
         } while (!append && hasNextPage && offset < refreshCount)
-
-        const byId = new Map<string, MediaSummaryDto>()
-
-        for (const media of rows) {
-            byId.set(media.galleryFile ? `album:${media.id}:file:${media.galleryFile.id}` : `album:${media.id}`, media)
-        }
 
         if (expandAlbums) {
             expandedAlbums = requestedExpanded

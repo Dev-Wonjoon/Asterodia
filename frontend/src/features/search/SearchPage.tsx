@@ -252,14 +252,14 @@ export const SearchControls = ({ vm }: { vm: ReturnType<typeof useSearchViewMode
     )
 }
 
-export const SearchPage = ({ Gallery }: { Gallery: ComponentType<{ title: string; filter: MediaFilter; emptyMessage: string; onExplorerChange?: (open: boolean) => void }> }): React.JSX.Element => {
+export const SearchPage = ({ Gallery }: { Gallery: ComponentType<{ title: string; filter: MediaFilter; emptyMessage: string; searchResultNavigation?: boolean; onExplorerChange?: (open: boolean) => void }> }): React.JSX.Element => {
     useLanguage()
     const vm = useSearchViewModel()
     const [exploring, setExploring] = useState(false)
     return <div className="flex h-full min-h-0 min-w-0 flex-col">
         {!exploring && <SearchControls vm={vm} />}
         <div className="flex-1 min-h-0 overflow-hidden">
-            <Gallery title={translate('search.searchResults')} filter={vm.filter} emptyMessage={translate('shortcuts.noSearchResults')} onExplorerChange={setExploring} />
+            <Gallery title={translate('search.searchResults')} filter={vm.filter} emptyMessage={translate('shortcuts.noSearchResults')} searchResultNavigation onExplorerChange={setExploring} />
         </div>
     </div>
 }

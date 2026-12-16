@@ -120,7 +120,16 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "앨범을 확인하세요", 400)
 		return
 	}
-	result := s.library.List(ctx, media.ListRequest{Limit: limit, RefreshCount: refreshCount, Offset: offset, Filter: filter, Gallery: r.URL.Query().Get("gallery") == "1", AlbumCards: r.URL.Query().Get("albumCards") == "1", ExpandedMediaIDs: expanded, AnchorMediaID: int64(anchor), Sort: r.URL.Query().Get("sort"), Descending: r.URL.Query().Get("descending") == "1", Details: r.URL.Query().Get("details") == "1", GalleryView: r.URL.Query().Get("galleryView")})
+	var knownTotal *int64
+	if r.URL.Query().Has("knownTotal") {
+		value, err := strconv.ParseInt(r.URL.Query().Get("knownTotal"), 10, 64)
+		if err != nil || value < 0 {
+			http.Error(w, "조회 범위를 확인하세요", 400)
+			return
+		}
+		knownTotal = &value
+	}
+	result := s.library.List(ctx, media.ListRequest{Limit: limit, RefreshCount: refreshCount, KnownTotal: knownTotal, Offset: offset, Filter: filter, Gallery: r.URL.Query().Get("gallery") == "1", AlbumCards: r.URL.Query().Get("albumCards") == "1", ExpandedMediaIDs: expanded, AnchorMediaID: int64(anchor), Sort: r.URL.Query().Get("sort"), Descending: r.URL.Query().Get("descending") == "1", Details: r.URL.Query().Get("details") == "1", GalleryView: r.URL.Query().Get("galleryView")})
 	if apiError(w, r, result) {
 		return
 	}

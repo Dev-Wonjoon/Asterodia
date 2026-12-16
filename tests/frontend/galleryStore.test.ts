@@ -239,6 +239,49 @@ function fixture(overrides: Partial<MediaApi> = {}) {
     }
 }
 
+it('reuses a search count for continuation pages and recounts after results shrink or the filter changes', async () => {
+    let rows = Array.from({ length: 50 }, (_, index) => summary(index + 1))
+    const list = vi.fn<MediaApi['list']>(async (request = {}) => {
+        const matched = request.filter?.keyword === 'even' ? rows.filter(row => row.id % 2 === 0) : rows
+        const offset = request.offset ?? 0
+        const limit = request.refreshCount ?? request.limit ?? 24
+        const probe = request.knownTotal !== undefined
+        const fetched = matched.slice(offset, offset + limit + Number(probe))
+        return ok({
+            data: fetched.slice(0, limit),
+            total: request.knownTotal ?? matched.length,
+            hasNextPage: probe ? fetched.length > limit : offset + fetched.length < matched.length,
+            offset,
+        })
+    })
+    const store = createGalleryStore({ list } as MediaApi, { expandAlbums: true, albumCards: true, reuseTotalOnAppend: true })
+    await store.refresh()
+    assert.equal(list.mock.calls[0][0]?.knownTotal, undefined)
+    assert.equal(store.getSnapshot().list.page.total, 50)
+    assert.equal(store.getSnapshot().list.page.data.length, 24)
+    await store.loadMore()
+    assert.deepEqual(list.mock.calls.slice(1).map(([request]) => [request?.offset, request?.limit, request?.knownTotal]), [[24, 24, 50]])
+    assert.equal(store.getSnapshot().list.page.total, 50)
+
+    rows = rows.slice(0, 48)
+    assert.equal(await store.loadMore(), true)
+    assert.deepEqual(list.mock.calls.slice(2).map(([request]) => [request?.offset, request?.knownTotal]), [[48, 50], [0, undefined]])
+    assert.equal(store.getSnapshot().list.page.total, 48)
+    assert.equal(store.getSnapshot().list.page.data.length, 48)
+    assert.equal(store.getSnapshot().list.page.hasNextPage, false)
+
+    store.setFilter({ keyword: 'even' })
+    await store.refresh()
+    assert.equal(list.mock.lastCall?.[0]?.knownTotal, undefined)
+    assert.equal(store.getSnapshot().list.page.total, 24)
+    assert.equal(store.getSnapshot().list.page.hasNextPage, false)
+    rows = [...rows, summary(50)]
+    await store.refresh()
+    assert.equal(list.mock.lastCall?.[0]?.knownTotal, undefined)
+    assert.equal(store.getSnapshot().list.page.total, 25)
+    assert.equal(store.getSnapshot().list.page.hasNextPage, true)
+})
+
 describe('gallery store', () => {
     it('NOT_READY를 빈 라이브러리와 구분한다', async () => {
         const { store } = fixture({

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -42,7 +43,10 @@ type Filter struct {
 type ListRequest struct {
 	// RefreshCount batches an already loaded gallery range in one read snapshot.
 	// Ordinary pagination retains the 200-row limit.
-	RefreshCount     int     `json:"refreshCount"`
+	RefreshCount int `json:"refreshCount"`
+	// KnownTotal is the last counted result size. Continuation pages echo it
+	// and probe for one extra entry to determine if another page exists.
+	KnownTotal       *int64  `json:"knownTotal,omitempty"`
 	Details          bool    `json:"details"`
 	Sort             string  `json:"sort"`
 	Descending       bool    `json:"descending"`
@@ -262,6 +266,10 @@ func (s *Service) List(ctx context.Context, req ListRequest) api.Result {
 			return failure(domainError("INVALID_ARGUMENT"))
 		}
 		limit = req.RefreshCount
+	}
+	if req.KnownTotal != nil && (!req.Gallery || req.Offset == 0 || req.AnchorMediaID != 0 ||
+		req.RefreshCount != 0 || *req.KnownTotal < 0 || req.Offset > math.MaxInt-limit-1) {
+		return failure(domainError("INVALID_ARGUMENT"))
 	}
 	where, args, err := filterSQL(req)
 	if err != nil {

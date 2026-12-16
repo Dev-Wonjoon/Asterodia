@@ -116,11 +116,28 @@ it('shows frame durations, applies a shared value, and exports individual overri
     format.value = 'webp'
     format.dispatchEvent(new Event('change', { bubbles: true }))
     expect(modal.textContent).toContain('길이 2.135초')
+    closeExport()
+    const speed = document.querySelector<HTMLSelectElement>('.sbe-frame-speed select')!
+    expect(speed.value).toBe('100')
+    speed.value = '50'
+    speed.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(duration(1).value).toBe('200')
+    expect(duration(2).value).toBe('335')
+    expect(document.querySelector('.sbe-edit-summary')!.textContent).toContain('길이 4.270초')
+    button('실행 취소').click()
+    expect(speed.value).toBe('100')
+    button('다시 실행').click()
+    expect(speed.value).toBe('50')
+    openExport()
+    expect(modal.textContent).toContain('길이 4.270초')
     saveButton().click(); await flush()
-    expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ kind: 'webp', frameDurationMs: 200, frameDurations: { 1: 335 } }))
+    expect(api.create).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'webp', speedPercent: 50, frameDurationMs: 200, frameDurations: { 1: 335 },
+    }))
 })
 
 it('shows the different original durations of an animated source', async () => {
+    vi.useFakeTimers()
     const session = draft()
     const options = { ...session.options, end: .67, nativeGIF: true }
     await setup({ ...session, frameCount: 6, options })
@@ -133,6 +150,18 @@ it('shows the different original durations of an animated source', async () => {
     expect(duration(1).value).toBe('30')
     expect(duration(2).value).toBe('300')
     expect(document.querySelector('.sbe-edit-summary')!.textContent).toContain('길이 0.86초')
+    const speed = document.querySelector<HTMLSelectElement>('.sbe-frame-speed select')!
+    speed.value = '50'
+    speed.dispatchEvent(new Event('change', { bubbles: true }))
+    const position = document.querySelector('.sbe-frame-position')!
+    button('재생').click()
+    await flush()
+    const first = position.textContent
+    await vi.advanceTimersByTimeAsync(59)
+    expect(position.textContent).toBe(first)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(position.textContent).not.toBe(first)
+    expect(position.textContent).toContain('2 / 6')
 })
 
 it.each(['gif', 'webp'] as const)('previews and saves %s colors from controls under the frame buttons', async format => {
@@ -140,14 +169,26 @@ it.each(['gif', 'webp'] as const)('previews and saves %s colors from controls un
     const controls = document.querySelector<HTMLElement>('[aria-label="색상 조정"]')!
     const brightness = controls.querySelector<HTMLInputElement>('[aria-label="명도"]')!
     const saturation = controls.querySelector<HTMLInputElement>('[aria-label="채도"]')!
+    const contrast = controls.querySelector<HTMLInputElement>('[aria-label="고대비"]')!
+    const gamma = controls.querySelector<HTMLInputElement>('[aria-label="중간톤"]')!
+    const compare = button('보정 전 보기')
     const canvas = document.querySelector<HTMLCanvasElement>('[aria-label="크롭·삭제 적용 미리보기"]')!
     expect(button('다음 프레임').parentElement?.nextElementSibling).toBe(controls)
     expect(document.querySelector('.sbe-message')?.textContent).toBe('')
     expect(brightness.value).toBe('0')
     expect(saturation.getAttribute('aria-valuetext')).toBe('100%')
-    brightness.value = '25'; brightness.dispatchEvent(new Event('input', { bubbles: true }))
+    expect([contrast.min, contrast.max, contrast.step, contrast.value]).toEqual(['100', '200', '1', '100'])
+    expect([gamma.min, gamma.max, gamma.value]).toEqual(['50', '200', '100'])
+    expect(compare.disabled).toBe(true)
+    contrast.value = '165'
+    contrast.dispatchEvent(new Event('input', { bubbles: true }))
     expect(canvas.hidden).toBe(false)
-    expect(canvas.style.filter).toBe('saturate(100%) brightness(125%)')
+    expect(canvas.style.filter).toBe('saturate(100%) brightness(100%) contrast(165%)')
+    expect(contrast.getAttribute('aria-valuetext')).toBe('165%')
+    expect(contrast.nextElementSibling?.textContent).toBe('165%')
+    contrast.dispatchEvent(new Event('change', { bubbles: true }))
+    brightness.value = '25'; brightness.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(canvas.style.filter).toBe('saturate(100%) brightness(125%) contrast(165%)')
     brightness.value = '30'; brightness.dispatchEvent(new Event('input', { bubbles: true }))
     brightness.dispatchEvent(new Event('change', { bubbles: true }))
     button('실행 취소').click()
@@ -155,11 +196,33 @@ it.each(['gif', 'webp'] as const)('previews and saves %s colors from controls un
     button('다시 실행').click()
     expect(brightness.getAttribute('aria-valuetext')).toBe('+30')
     saturation.value = '0'; saturation.dispatchEvent(new Event('change', { bubbles: true }))
-    expect(canvas.style.filter).toBe('saturate(0%) brightness(130%)')
-    expect(JSON.parse(localStorage.getItem('asterodia-edit-v1:' + draft().id)!).color).toEqual({ brightness: 30, saturation: 0 })
+    expect(canvas.style.filter).toBe('saturate(0%) brightness(130%) contrast(165%)')
+    gamma.value = '125'
+    gamma.dispatchEvent(new Event('change', { bubbles: true }))
+    const color = { brightness: 30, saturation: 0, contrast: 165, gamma: 125 }
+    const adjusted = canvas.style.filter
+    expect(adjusted).toMatch(/^saturate\(0%\) brightness\(130%\) contrast\(165%\) url\(#sbe-gamma-/)
+    const channels = document.querySelector('.sbe-color-filter feComponentTransfer')!.children
+    expect([...channels].map(channel => channel.getAttribute('exponent'))).toEqual(['0.8', '0.8', '0.8'])
+    expect(JSON.parse(localStorage.getItem('asterodia-edit-v1:' + draft().id)!).color).toEqual(color)
+    const position = document.querySelector('.sbe-frame-position')!.textContent
+    compare.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, isPrimary: true }))
+    expect(compare.getAttribute('aria-pressed')).toBe('true')
+    expect(canvas.style.filter).toBe('')
+    compare.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 }))
+    expect(canvas.style.filter).toBe(adjusted)
+    compare.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }))
+    expect(canvas.style.filter).toBe('')
+    compare.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true, cancelable: true }))
+    expect(canvas.style.filter).toBe(adjusted)
+    expect(document.querySelector('.sbe-frame-position')!.textContent).toBe(position)
+    expect(JSON.parse(localStorage.getItem('asterodia-edit-v1:' + draft().id)!).color).toEqual(color)
     controls.querySelector('button')!.click()
     expect(canvas.style.filter).toBe('')
+    expect(contrast.value).toBe('100')
+    expect(gamma.value).toBe('100')
     button('실행 취소').click()
+    expect(contrast.value).toBe('165')
 
     openExport()
     expect(controls.hidden).toBe(true)
@@ -167,8 +230,22 @@ it.each(['gif', 'webp'] as const)('previews and saves %s colors from controls un
     choice.value = format; choice.dispatchEvent(new Event('change', { bubbles: true }))
     button('저장 화질 확인 · 최대 2초').click(); await flush()
     saveButton().click(); await flush()
-    expect(api.create).toHaveBeenNthCalledWith(1, expect.objectContaining({ kind: format, color: { brightness: 30, saturation: 0 }, preview: true }))
-    expect(api.create).toHaveBeenNthCalledWith(2, expect.objectContaining({ kind: format, color: { brightness: 30, saturation: 0 }, preview: false }))
+    expect(api.create).toHaveBeenNthCalledWith(1, expect.objectContaining({ kind: format, color, preview: true }))
+    expect(api.create).toHaveBeenNthCalledWith(2, expect.objectContaining({ kind: format, color, preview: false }))
+})
+
+it('opens color drafts saved before high contrast was added', async () => {
+    localStorage.setItem('asterodia-edit-v1:' + draft().id, JSON.stringify({
+        crop: { x: 0, y: 0, width: 160, height: 120 }, clipStart: 0, clipEnd: 10, deleted: [],
+        color: { brightness: 20, saturation: 75 },
+    }))
+    await setup()
+    const contrast = document.querySelector<HTMLInputElement>('[aria-label="고대비"]')!
+    const canvas = document.querySelector<HTMLCanvasElement>('[aria-label="크롭·삭제 적용 미리보기"]')!
+    expect(contrast.value).toBe('100')
+    expect(document.querySelector<HTMLInputElement>('[aria-label="중간톤"]')!.value).toBe('100')
+    expect(document.querySelector<HTMLSelectElement>('.sbe-frame-speed select')!.value).toBe('100')
+    expect(canvas.style.filter).toBe('saturate(75%) brightness(120%) contrast(100%)')
 })
 
 it('toggles editor playback with Space from the canvas, frame rows, and buttons without repeating', async () => {
@@ -1356,7 +1433,7 @@ it('retains quick-video color for WebP and omits it when saving a video trim', a
     const saturation = controls.querySelector<HTMLInputElement>('[aria-label="채도"]')!
     saturation.value = '150'; saturation.dispatchEvent(new Event('change', { bubbles: true }))
     saveOutput(); await flush()
-    expect(api.create).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'webp', color: { brightness: 0, saturation: 150 } }))
+    expect(api.create).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'webp', color: { brightness: 0, saturation: 150, contrast: 100, gamma: 100 } }))
     chooseFormat('trim')
     expect(controls.hidden).toBe(true)
     saveOutput(); await flush()

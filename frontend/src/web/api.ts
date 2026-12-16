@@ -48,6 +48,7 @@ const media: MediaApi = {
         const query = filterParameters(value.filter)
         query.set('limit', String(value.limit ?? 24)); query.set('offset', String(value.offset ?? 0))
         if (value.refreshCount) query.set('refreshCount', String(value.refreshCount))
+        if (value.knownTotal !== undefined) query.set('knownTotal', String(value.knownTotal))
         query.set('gallery', value.gallery ? '1' : '0'); query.set('expanded', (value.expandedMediaIds ?? []).join(','))
         if (value.galleryView) query.set('galleryView', value.galleryView)
         if (value.sort) query.set('sort', value.sort)

@@ -84,3 +84,58 @@ func TestGalleryRefreshPerformance(t *testing.T) {
 	}
 	t.Logf("2,400 loaded cards: batched=%s (1 request), paged=%s (100 requests)", batched, paged)
 }
+
+func TestGalleryContinuationUsesOneExtraResultWithCachedTotal(t *testing.T) {
+	root := migrationRoot(t)
+	db := latestDB(t, filepath.Join(root, "gallery-continuation.db"))
+	for id := 1; id <= 50; id++ {
+		execDB(t, db, "INSERT INTO media(id,source_kind,source_title,created_at) VALUES(?,'legacy',?,?)", id, fmt.Sprintf("desk %02d", id), id)
+	}
+	execDB(t, db, "INSERT INTO media(source_kind,source_title,created_at) VALUES('legacy','outside',100)")
+	for position := 0; position < 53; position++ {
+		title := fmt.Sprintf("desk file %02d", position)
+		execDB(t, db, "INSERT INTO media_file(media_id,file_key,storage_kind,filepath,kind,position,title,created_at) VALUES(48,?,'unverified_legacy',?,'image',?,?,?)",
+			title, filepath.Join(root, title+".png"), position, title, position)
+	}
+	catalog := media.NewService(db)
+	for _, test := range []struct {
+		name     string
+		sort     string
+		expanded []int64
+		total    int
+	}{
+		{name: "collapsed", total: 50},
+		{name: "expanded", expanded: []int64{48}, total: 102},
+		{name: "sorted expanded", sort: "name", expanded: []int64{48}, total: 102},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := media.ListRequest{
+				Gallery: true, AlbumCards: true, Limit: 24, Sort: test.sort, ExpandedMediaIDs: test.expanded,
+				Filter: media.Filter{Keyword: "desk"},
+			}
+			first := albumObject(t, catalog.List(t.Context(), request))
+			if first["total"] != int64(test.total) || len(first["data"].([]media.Object)) != 24 {
+				t.Fatal("first page must count all matching entries", first)
+			}
+			// A stale count should neither rebase the offset nor determine if
+			// a next page exists. Compare the actual rows with counted queries.
+			stale := int64(3)
+			for _, offset := range []int{24, test.total - 24, test.total - 7, test.total} {
+				request.Offset = offset
+				counted := albumObject(t, catalog.List(t.Context(), request))
+				probe := request
+				probe.KnownTotal = &stale
+				result := albumObject(t, catalog.List(t.Context(), probe))
+				rows := result["data"].([]media.Object)
+				if result["total"] != stale || result["offset"] != offset ||
+					result["hasNextPage"] != (offset+24 < test.total) || len(rows) != min(24, test.total-offset) {
+					t.Fatalf("offset %d: unexpected continuation page (%d rows, total %v, offset %v, more %v)",
+						offset, len(rows), result["total"], result["offset"], result["hasNextPage"])
+				}
+				if offset < test.total && !reflect.DeepEqual(rows, counted["data"]) {
+					t.Fatalf("offset %d: continuation changed visible results", offset)
+				}
+			}
+		})
+	}
+}
