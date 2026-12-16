@@ -25,17 +25,21 @@ import { toMediaUrl } from './media'
 import { useContentVisibility } from '../shared/hooks/useContentVisibility'
 import { WebContentFilters } from './WebContentFilters'
 import { AlbumExplorer } from '../features/gallery/AlbumExplorer'
+import { useSearchResultNavigation } from '../features/search/useSearchResultNavigation'
 
 const button = 'rounded-lg border border-[var(--border-line)] px-3 py-2 text-sm disabled:opacity-40'
 const noop = () => {}
-export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }: { title: string; filter: MediaFilter; emptyMessage: string; onExplorerChange?: (open: boolean) => void }) {
+export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange, searchResultNavigation = false }: {
+    title: string; filter: MediaFilter; emptyMessage: string
+    onExplorerChange?: (open: boolean) => void; searchResultNavigation?: boolean
+}) {
     useLanguage()
     const visibility = useContentVisibility()
     const { layout, sort, descending, update } = useGalleryPreferences()
     const details = layout === 'details'
     const store = useMemo(
-        () => createGalleryStore(getApi().media, { expandAlbums: true, albumCards: true, sort, descending, details }),
-        [visibility.key, visibility.showHidden, sort, descending, details]
+        () => createGalleryStore(getApi().media, { expandAlbums: true, albumCards: true, sort, descending, details, reuseTotalOnAppend: searchResultNavigation }),
+        [visibility.key, visibility.showHidden, sort, descending, details, searchResultNavigation]
     )
     const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
     const { list, detail } = state
@@ -116,6 +120,15 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
         finally { if (own === serial.current) setEditBusy(false) }
     }
     const busy = list.refreshing || list.status === 'loading'
+    const resultNavigation = useSearchResultNavigation({
+        enabled: searchResultNavigation, store, filterKey, detailMediaId: detail.mediaId,
+        blocked: busy || state.busy || list.loadingMore || detail.status === 'loading' || viewer !== null || explorerId !== null,
+        select(mediaId, fileOffset) {
+            if (store.getSnapshot().busy) return false
+            void store.openDetail(mediaId, fileOffset)
+            return true
+        },
+    })
     function selectSort(value: GallerySort) {
         if (value !== sort) update({ sort: value, descending: value === 'registered' || value === 'fileCreated' })
     }
@@ -132,7 +145,8 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
         <div hidden={explorerId !== null} inert={explorerId !== null} className="h-full">
         <MediaEditLauncher compact controlRef={editor} allowReveal={false} disabled={!editEnabled} />
         {viewer && <MediaViewer {...viewer} onClose={closeViewer} />}
-        <ListDetailLayout listRef={root} detailKey={detail.mediaId} detailLabel={translate("gallery.mediaDetails")} onClose={store.closeDetail}
+        <ListDetailLayout listRef={root} detailKey={resultNavigation.key ?? detail.mediaId} detailLabel={translate("gallery.mediaDetails")}
+            detailNavigation={resultNavigation.controls} onClose={store.closeDetail}
             detail={detail.mediaId ? <div className="space-y-4">
                 {detail.error && <p role="alert">{translateError(detail.error)}</p>}
                 {detail.status === 'loading' && <p role="status">{translate("common.loadingMedia")}</p>}
@@ -183,7 +197,7 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
                         onView={() => openViewer(media)} onOpen={!media.galleryFile ? () => {
                             galleryPosition.current = { scroll: root.current?.scrollTop ?? 0, focus: document.activeElement instanceof HTMLElement ? document.activeElement : null }
                             store.closeDetail(); setExplorerId(media.id)
-                        } : undefined} onDetails={() => void store.openDetail(media.id, media.galleryFileOffset)}>
+                        } : undefined} onDetails={() => resultNavigation.open(media)}>
                         <GalleryCardActions
                             compact={details}
                             primaryActions={<>
@@ -192,7 +206,7 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange }
                             </>}
                             title={media.galleryFile?.title || media.title} isFavorite={media.isFavorite} disabled={busy} mutationDisabled={busy} readOnly
                             onToggleFavorite={noop} onOpenFolder={noop} onEdit={noop} onUnregister={noop}
-                            onView={media.fileCount ? () => openViewer(media) : undefined} onDetails={() => void store.openDetail(media.id, media.galleryFileOffset)}
+                            onView={media.fileCount ? () => openViewer(media) : undefined} onDetails={() => resultNavigation.open(media)}
                             onToggleFiles={media.fileCount > 1 || media.galleryFile ? event => toggle(media, event.currentTarget) : undefined}
                             filesLabel={`${media.isUserAlbum ? translate("gallery.album") : translate("media.file")} ${media.galleryFile ? translate("gallery.collapse") : translate("gallery.expand")}`} filesExpanded={!!media.galleryFile}
                             editorDisabled={editBusy} onCreateAnimation={editEnabled && canEditMedia(editCandidate) ? () => void openEditor(media) : undefined}

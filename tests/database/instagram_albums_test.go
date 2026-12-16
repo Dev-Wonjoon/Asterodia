@@ -132,6 +132,57 @@ func TestInstagramProfileAlbumsAppendAndPreserveSources(t *testing.T) {
 	assertHealthyDB(t, db)
 }
 
+func TestInstagramProfileAlbumsOrderByLatestDownloadedPost(t *testing.T) {
+	root := migrationRoot(t)
+	db := latestDB(t, filepath.Join(root, "instagram-order.db"))
+	register := func(id int64, owner, name string, downloaded int64, duplicateOf string) {
+		t.Helper()
+		instagramPost(t, db, root, id, owner, name)
+		execDB(t, db, "UPDATE media SET created_at=? WHERE id=?", downloaded, id)
+		execDB(t, db, "UPDATE media_file SET created_at=? WHERE id=?", downloaded, id)
+		if duplicateOf != "" {
+			execDB(t, db, "UPDATE media_file SET external_id=? WHERE id=?", duplicateOf, id)
+		}
+		syncInstagram(t, db, id)
+	}
+	register(1, "101", "alpha", 1000, "")
+	register(10, "102", "beta", 2000, "")
+	alpha := countDB(t, db, "SELECT media_id FROM instagram_profile_album WHERE owner_id='101'")
+	beta := countDB(t, db, "SELECT media_id FROM instagram_profile_album WHERE owner_id='102'")
+	catalog := media.NewService(db)
+	checkOrder := func(want ...int64) {
+		t.Helper()
+		for _, albumCards := range []bool{true, false} {
+			for _, sort := range []string{"", "registered"} {
+				for offset, expected := range want {
+					page := albumObject(t, catalog.List(t.Context(), media.ListRequest{
+						Gallery: true, GalleryView: "albums", AlbumCards: albumCards,
+						Sort: sort, Descending: true, Offset: offset, Limit: 1,
+					}))
+					rows := page["data"].([]media.Object)
+					if len(rows) != 1 || rows[0]["id"] != expected {
+						t.Fatalf("album cards %t, sort %q, offset %d: got %v, want album %d", albumCards, sort, offset, rows, expected)
+					}
+				}
+			}
+		}
+	}
+	checkOrder(beta, alpha)
+
+	register(20, "101", "alpha", 3000, "")
+	checkOrder(alpha, beta)
+	if countDB(t, db, "SELECT created_at FROM media WHERE id=?", alpha) != 1000 ||
+		countDB(t, db, "SELECT count(*) FROM user_album_file WHERE album_id=?", alpha) != 2 {
+		t.Fatal("the new download changed the album identity or was not added")
+	}
+
+	register(30, "102", "beta", 4000, "10")
+	checkOrder(alpha, beta)
+
+	execDB(t, db, "INSERT INTO gallery_pin(media_id,created_at) VALUES(?,5000)", beta)
+	checkOrder(beta, alpha)
+}
+
 func TestV13InstagramMigrationBackupRollbackAndIdempotence(t *testing.T) {
 	root := migrationRoot(t)
 	filename := filepath.Join(root, "old.db")

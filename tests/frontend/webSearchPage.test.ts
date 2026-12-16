@@ -40,7 +40,7 @@ async function mountWebSearch() {
     await mount(h(ConfirmProvider, null, h(ToastProvider, null, h(SearchPage, { Gallery: WebGalleryPage }))))
     await act(flush)
 }
-async function setup(enabled = false, animatedImport = false) {
+async function setup(enabled = false, animatedImport = false, catalog = { photoCount: 28 }) {
     let hidden = { hiddenPlatforms: [] as string[], hiddenTags: [] as string[] }
     const title = animatedImport ? '가져온 움짤' : '영상'
     const cover = animatedImport ? { fileId: 11, kind: 'image', detectedFormat: 'webp' } : { fileId: 11, kind: 'video' }
@@ -60,15 +60,26 @@ async function setup(enabled = false, animatedImport = false) {
             return json({ album: { id, title: id === 1 ? '영상' : '하위 앨범', revision: 4, fileCount: 1, isUserAlbum: id !== 1, sourceKind: 'local', createdAt: 1 }, breadcrumbs: [{ id: 1, title: '영상' }, ...(id === 1 ? [] : [{ id, title: '하위 앨범' }])], data: id === 1 ? [{ kind: 'album', album: { id: 40, title: '하위 앨범', fileCount: 1, isUserAlbum: true, revision: 4, createdAt: 1 } }] : [{ kind: 'file', albumId: id, title: '내부 사진', file: { id: 41, kind: 'image', title: '내부 사진', filesize: 100, createdAt: 1 } }], total: 1, hasNextPage: false, offset: 0 })
         }
         if (url.pathname === '/api/library/1') return json({ id: 1, revision: 4, title, fileCount: 1, files: { data: [mediaFile], hasNextPage: false, total: 1 } })
+        const detailId = /^\/api\/library\/(\d+)$/.exec(url.pathname)
+        if (detailId) {
+            const id = Number(detailId[1])
+            return json({ id, revision: 4, title: id === 2 ? '묶음' : '사진 ' + (id - 3),
+                fileCount: 1, files: { data: [], total: 0, hasNextPage: false } })
+        }
         const expanded = q.get('expanded') === '2'
         const rows = (hidden.hiddenPlatforms.includes('YouTube') || hidden.hiddenTags.includes('여행')) && q.get('showHidden') !== '1' ? [] : [
             { id: 1, title, revision: 4, fileCount: 1, sourceKind: animatedImport ? 'local' : 'download', createdAt: 1, cover },
             ...(expanded ? Array.from({ length: 53 }, (_, i) => ({ id: 2, title: '묶음', revision: 4, sourceKind: 'local', createdAt: 1, fileCount: 53, galleryFileOffset: i, galleryFile: { id: 20 + i, title: '사진 ' + i, kind: 'image' } })) : [{ id: 2, title: '묶음', fileCount: 53, sourceKind: 'local', createdAt: 1 }]),
-            ...Array.from({ length: 28 }, (_, i) => ({ id: i + 3, title: '사진 ' + i, fileCount: 1, createdAt: 1 }))
+            ...Array.from({ length: catalog.photoCount }, (_, i) => ({ id: i + 3, title: '사진 ' + i, fileCount: 1, createdAt: 1 }))
         ]
         if (q.get('sort') === 'name') rows.sort((a, b) => (q.get('descending') === '1' ? -1 : 1) * a.title.localeCompare(b.title, 'ko'))
-        const offset = Number(q.get('offset')), limit = Number(q.get('limit'))
-        return json({ data: rows.slice(offset, offset + limit), total: rows.length, hasNextPage: offset + limit < rows.length, offset })
+        const offset = Number(q.get('offset')), limit = Number(q.get('refreshCount') ?? q.get('limit'))
+        const count = q.get('knownTotal')
+        const fetched = rows.slice(offset, offset + limit + Number(count !== null))
+        return json({
+            data: fetched.slice(0, limit), total: count === null ? rows.length : Number(count),
+            hasNextPage: count === null ? offset + limit < rows.length : fetched.length > limit, offset,
+        })
     })
     vi.stubGlobal('fetch', fetcher)
     await mountWebSearch()
@@ -86,6 +97,72 @@ function listQuery(fetcher: Awaited<ReturnType<typeof setup>>) {
     return new URL(fetcher.mock.calls.filter(([path]) => path.startsWith('/api/library?')).at(-1)![0], 'http://localhost').searchParams
 }
 async function intersect() { await act(async () => { observers.findLast(item => item.active)!.callback([{ isIntersecting: true }]); await flush() }) }
+it('opens search details in result order and loads the next page from the detail pane', async () => {
+    const fetcher = await setup()
+    await input('미디어 검색', '여행', true)
+    await clickButton('영상 상세보기')
+    const panel = () => document.querySelector<HTMLElement>('[data-keyboard-detail]')!
+    const previous = () => panel().querySelector('[aria-label="이전 결과"]')!
+    const next = () => panel().querySelector('[aria-label="다음 결과"]')!
+    expect(previous().getAttribute('aria-disabled')).toBe('true')
+    expect(panel().textContent).toContain('1 / 30')
+
+    await act(async () => {
+        next().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+        await flush()
+    })
+    expect(panel().querySelector('h3')?.textContent).toBe('묶음')
+    for (let index = 2; index < 24; index++) await clickButton('다음 결과')
+    expect(panel().textContent).toContain('24 / 30')
+    expect(listQuery(fetcher).get('offset')).toBe('0')
+    expect(listQuery(fetcher).has('knownTotal')).toBe(false)
+    await clickButton('다음 결과')
+    expect(listQuery(fetcher).get('offset')).toBe('24')
+    expect(listQuery(fetcher).get('q')).toBe('여행')
+    expect(listQuery(fetcher).get('knownTotal')).toBe('30')
+    expect(panel().querySelector('h3')?.textContent).toBe('사진 22')
+    await clickButton('이전 결과')
+    expect(panel().querySelector('h3')?.textContent).toBe('사진 21')
+    for (let index = 24; index < 30; index++) await clickButton('다음 결과')
+    expect(next().getAttribute('aria-disabled')).toBe('true')
+    expect(panel().textContent).toContain('30 / 30')
+
+    await input('미디어 검색', '새 검색', true)
+    expect(listQuery(fetcher).has('knownTotal')).toBe(false)
+    expect(document.querySelector('[aria-label="다음 결과"]')).toBeNull()
+    await clickButton('미디어 상세 닫기')
+    expect(document.querySelector('[data-keyboard-detail]')).toBeNull()
+    await clickButton('영상 상세보기')
+    expect(panel().textContent).toContain('1 / 30')
+})
+
+it('keeps expanded files from a single album as separate search results', async () => {
+    const fetcher = await setup()
+    await clickButton('묶음 파일 펼치기')
+    await clickButton('사진 0 상세보기')
+    expect(fetcher.mock.calls.some(([path]) => path === '/api/library/2?fileOffset=0')).toBe(true)
+    await clickButton('다음 결과')
+    expect(fetcher.mock.calls.some(([path]) => path === '/api/library/2?fileOffset=1')).toBe(true)
+    expect(document.querySelector('[data-keyboard-detail]')?.textContent).toContain('3 / 82')
+})
+
+it('recounts changed search results and updates the open detail counter', async () => {
+    const catalog = { photoCount: 28 }
+    const fetcher = await setup(false, false, catalog)
+    await clickButton('영상 상세보기')
+    for (let index = 1; index < 24; index++) await clickButton('다음 결과')
+    expect(document.querySelector('[data-keyboard-detail]')?.textContent).toContain('24 / 30')
+
+    catalog.photoCount = 24
+    await clickButton('다음 결과')
+    expect(listQuery(fetcher).get('refreshCount')).toBe('48')
+    expect(listQuery(fetcher).has('knownTotal')).toBe(false)
+    expect(document.querySelector('[data-keyboard-detail]')?.textContent).toContain('25 / 26')
+    await clickButton('다음 결과')
+    expect(document.querySelector('[data-keyboard-detail]')?.textContent).toContain('26 / 26')
+    expect(document.querySelector('[aria-label="다음 결과"]')?.getAttribute('aria-disabled')).toBe('true')
+})
+
 it('inherits the gallery search over HTTP, carries edits into subalbums and preserves the original search on return', async () => {
     localStorage.setItem('asterodia:expanded-albums:v1', JSON.stringify([1, 2]))
     const fetcher = await setup()

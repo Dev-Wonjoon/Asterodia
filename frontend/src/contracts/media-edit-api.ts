@@ -84,9 +84,10 @@ export interface EditCreate {
     deleted: number[];
     frameDurationMs?: number;
     frameDurations?: Record<number, number>;
+    speedPercent?: number;
     mute: boolean;
     quality?: EditQuality;
-    color?: { brightness: number; saturation: number };
+    color?: { brightness: number; saturation: number; contrast?: number; gamma?: number };
     selectionId?: string;
     preview?: boolean;
     previewStart?: number;

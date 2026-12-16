@@ -16,18 +16,16 @@ func listCollapsedGallery(ctx context.Context, q queryer, req ListRequest, where
           OR EXISTS(SELECT 1 FROM media_file f WHERE f.media_id=m.id AND NOT EXISTS(
             SELECT 1 FROM user_album_file a WHERE a.file_id=f.id AND NOT EXISTS(SELECT 1 FROM instagram_profile_album WHERE media_id=a.album_id))))`
 	}
-	var total int64
-	if err := q.QueryRowContext(ctx, "SELECT count(*) FROM media m WHERE "+where, args...).Scan(&total); err != nil {
-		return failure(err)
-	}
-	offset := req.Offset
-	if int64(offset) >= total {
-		offset = max(0, (int(total)-1)/limit*limit)
-	}
-	page, err := objects(ctx, q, `SELECT m.id FROM media m LEFT JOIN gallery_pin p ON p.media_id=m.id WHERE `+where+` ORDER BY p.created_at IS NOT NULL DESC,p.created_at DESC,`+collapsedGalleryOrder(req)+` LIMIT ? OFFSET ?`, append(append([]any{}, args...), limit, offset)...)
+	window, err := readGalleryWindow(ctx, q, req, limit, "SELECT count(*) FROM media m WHERE "+where, args)
 	if err != nil {
 		return failure(err)
 	}
+	page, err := objects(ctx, q, `SELECT m.id FROM media m LEFT JOIN gallery_pin p ON p.media_id=m.id WHERE `+where+` ORDER BY p.created_at IS NOT NULL DESC,p.created_at DESC,`+collapsedGalleryOrder(req)+` LIMIT ? OFFSET ?`, append(append([]any{}, args...), window.readLimit, window.offset)...)
+	if err != nil {
+		return failure(err)
+	}
+	hasNext := window.hasNext(len(page))
+	page = page[:min(len(page), limit)]
 	ids := []int64{}
 	for _, row := range page {
 		ids = append(ids, row["id"].(int64))
@@ -51,5 +49,5 @@ func listCollapsedGallery(ctx context.Context, q queryer, req ListRequest, where
 			return failure(err)
 		}
 	}
-	return api.Success(Object{"data": data, "total": total, "hasNextPage": int64(offset+len(data)) < total, "offset": offset})
+	return api.Success(Object{"data": data, "total": window.total, "hasNextPage": hasNext, "offset": window.offset})
 }

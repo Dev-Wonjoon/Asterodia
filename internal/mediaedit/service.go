@@ -315,11 +315,26 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) api.Result {
 		return invalid(err.Error())
 	}
 	if req.Color != nil {
-		if req.Color.Brightness == 0 && req.Color.Saturation == 100 {
+		color := *req.Color
+		if color.Contrast != nil && *color.Contrast == 100 {
+			color.Contrast = nil
+		}
+		if color.Gamma != nil && *color.Gamma == 100 {
+			color.Gamma = nil
+		}
+		req.Color = &color
+		if color.Brightness == 0 && color.Saturation == 100 && color.Contrast == nil && color.Gamma == nil {
 			req.Color = nil
 		} else if req.Kind == "trim" {
-			return invalid("명도와 채도는 GIF 또는 WebP 출력에서 지정하세요")
+			return invalid("색상 조정은 GIF 또는 WebP 출력에서 지정하세요")
 		}
+	}
+	switch req.SpeedPercent {
+	case 100:
+		req.SpeedPercent = 0
+	case 0, 50, 150, 200:
+	default:
+		return invalid("전체 속도를 0.5배속, 1배속, 1.5배속, 2배속 중에서 지정하세요")
 	}
 	// Canonical ordering makes retries independent of selection order.
 	req.Deleted = append([]int{}, req.Deleted...)

@@ -765,6 +765,41 @@ it('opens playback from the named menu and details from the title',async()=>{
  await clickButton('상세 정보');expect(store.openDetail).toHaveBeenCalledExactlyOnceWith(2,undefined)
 })
 
+it('keeps draft confirmation and text input behavior while navigating desktop search details', async () => {
+ setup()
+ mocks.state.list.nextOffset = 2
+ store.openDetail.mockReset().mockImplementation(async (id: number, offset: number) => {
+  const row = mocks.state.list.page.data.find((item: { id: number }) => item.id === id)
+  mocks.state.detail = { mediaId: id, status: 'ready', offset,
+   data: { ...row, tags: [], files: { data: [], total: 0, hasNextPage: false } } }
+  return true
+ })
+ try {
+  await mount(h(GalleryPage, { filter: { keyword: '게시글' }, searchResultNavigation: true }))
+  await clickButton('게시글 1 상세보기')
+  const panel = document.querySelector('[data-keyboard-detail]')!
+  const title = panel.querySelector<HTMLInputElement>('form input')!
+  await act(async () => {
+   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, '저장 전 제목')
+   title.dispatchEvent(new Event('input', { bubbles: true }))
+   title.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+  })
+  expect(store.openDetail).toHaveBeenCalledTimes(1)
+  mocks.confirm.mockResolvedValueOnce(false)
+  await clickButton('다음 결과')
+  expect(mocks.confirm).toHaveBeenCalledOnce()
+  expect(store.openDetail).toHaveBeenCalledTimes(1)
+  expect(title.value).toBe('저장 전 제목')
+  await clickButton('다음 결과')
+  expect(store.openDetail).toHaveBeenLastCalledWith(2, 0)
+  expect(panel.querySelector('h3')?.textContent).toBe('게시글 2')
+  expect(panel.textContent).toContain('2 / 2')
+ } finally {
+  await cleanupReact()
+  store.openDetail.mockReset()
+ }
+})
+
 it('distinguishes album controls from download file controls and keeps album editing in the menu',async()=>{
  setup();mocks.state.list.page.data[0].isUserAlbum=true;await mount(h(GalleryPage))
  expect(document.querySelector('[aria-label="게시글 1 앨범 펼치기"]')).not.toBeNull()

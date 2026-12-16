@@ -1,6 +1,8 @@
 import { translate, useLanguage } from '@renderer/shared/i18n'
 import { useEffect, useId, useRef, useState, Ref, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { blockingDialog, isComposing, isTextInput } from '../../../../../internal/webserver/web/shortcuts.js'
 
 export function ListDetailLayout({
     children,
@@ -8,6 +10,7 @@ export function ListDetailLayout({
     detail,
     detailKey,
     detailLabel,
+    detailNavigation,
     onClose,
     closeDisabled = false,
     listRef
@@ -17,6 +20,15 @@ export function ListDetailLayout({
     detail?: ReactNode
     detailKey?: string | number | null
     detailLabel: string
+    detailNavigation?: {
+        canPrevious: boolean
+        canNext: boolean
+        position: number
+        total: number
+        loading: boolean
+        failed: boolean
+        move(step: -1 | 1): void
+    }
     onClose: () => boolean | void | Promise<boolean | void>
     closeDisabled?: boolean
     listRef?: Ref<HTMLDivElement>
@@ -123,6 +135,16 @@ export function ListDetailLayout({
                         ref={panel}
                         role={overlay ? 'dialog' : undefined}
                         aria-labelledby={headingId}
+                        onKeyDown={event => {
+                            if (!detailNavigation || event.defaultPrevented || event.repeat ||
+                                event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+                                isComposing(event.nativeEvent) || isTextInput(event.target) || blockingDialog()) return
+                            if (event.key === 'ArrowLeft' && detailNavigation.canPrevious) detailNavigation.move(-1)
+                            else if (event.key === 'ArrowRight' && detailNavigation.canNext) detailNavigation.move(1)
+                            else return
+                            event.preventDefault()
+                            event.stopPropagation()
+                        }}
                         className={
                             'motion-panel flex min-h-0 flex-col border-l border-[var(--border-line)] bg-[var(--bg-app)] ' +
                             (overlay
@@ -131,9 +153,22 @@ export function ListDetailLayout({
                         }
                     >
                         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-line)] px-5 py-4">
-                            <h2 id={headingId} className="font-semibold">
+                            <h2 id={headingId} className="min-w-0 font-semibold">
                                 {detailLabel}
                             </h2>
+                            {detailNavigation && <nav aria-label={translate('search.searchResults')} className="ml-auto flex shrink-0 items-center gap-1">
+                                <button type="button" aria-label={translate('gallery.previousResults')} title={translate('gallery.previousResults')}
+                                    aria-disabled={!detailNavigation.canPrevious} onClick={() => detailNavigation.move(-1)}
+                                    className="grid size-8 place-items-center rounded-lg border border-[var(--border-line)] aria-disabled:opacity-40">
+                                    <ChevronLeft size={18} aria-hidden="true" />
+                                </button>
+                                <span aria-live="polite" className="min-w-10 text-center text-xs tabular-nums">{detailNavigation.position} / {detailNavigation.total}</span>
+                                <button type="button" aria-label={translate('gallery.nextResults')} title={translate(detailNavigation.failed ? 'common.retry' : 'gallery.nextResults')}
+                                    aria-disabled={!detailNavigation.canNext} onClick={() => detailNavigation.move(1)}
+                                    className="grid size-8 place-items-center rounded-lg border border-[var(--border-line)] aria-disabled:opacity-40">
+                                    <ChevronRight size={18} aria-hidden="true" />
+                                </button>
+                            </nav>}
                             <button
                                 ref={closeButton}
                                 type="button"
@@ -143,6 +178,8 @@ export function ListDetailLayout({
                                 className="rounded-lg border border-[var(--border-line)] px-3 py-2 text-sm disabled:opacity-40"
                             >{translate("common.close")}</button>
                         </header>
+                        {detailNavigation?.loading && <p role="status" className="shrink-0 px-5 pt-2 text-sm">{translate('gallery.loading')}</p>}
+                        {detailNavigation?.failed && <p role="alert" className="shrink-0 px-5 pt-2 text-sm">{translate('gallery.couldNotLoadTheNextPagePleaseRefresh')}</p>}
                         <div key={detailKey} className="motion-page min-h-0 flex-1 overflow-y-auto p-5">
                             {detail}
                         </div>

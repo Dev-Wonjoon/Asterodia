@@ -257,13 +257,19 @@ func (s *Service) framePlan(v Session, req CreateRequest) (int, int, int, func()
 	return start, end, count, factory, nil
 }
 
-// editedFrameTiming converts only retained frames. Round explicit values on
-// their own and carry rounding across unchanged frames to preserve their pace.
+// editedFrameTiming scales retained frames before rounding to the output unit.
+// Round explicit values individually and carry rounding across source delays.
 func (s *Service) editedFrameTiming(ctx context.Context, v Session, req CreateRequest, first, end, count int, skip func(int) (bool, error)) (delays []int, rate, lastFrame int, duration float64, err error) {
 	rate, maximum := 1000, 0xffffff
 	if req.Kind == "gif" {
 		rate, maximum = 100, 65535
 	}
+	speed := int64(req.SpeedPercent)
+	if speed == 0 {
+		speed = 100
+	}
+	tickScale := int64(rate) * 100
+	explicitDenominator := 1000 * speed
 	var source engine.GIFTimeline
 	sourceRate := int64(v.Options.FPS)
 	if req.FrameDurationMS == 0 && (v.Options.NativeGIF || v.Options.NativeVideo || v.Options.NativeWebP) {
@@ -273,6 +279,7 @@ func (s *Service) editedFrameTiming(ctx context.Context, v Session, req CreateRe
 		}
 		sourceRate = int64(source.Rate())
 	}
+	sourceDenominator := sourceRate * speed
 	capacity := count
 	if req.Preview {
 		capacity = min(capacity, 2*rate)
@@ -296,7 +303,7 @@ func (s *Service) editedFrameTiming(ctx context.Context, v Session, req CreateRe
 		}
 		var delay int64
 		if ms > 0 {
-			delay = max(1, (int64(ms)*int64(rate)+500)/1000)
+			delay = max(1, (int64(ms)*tickScale+explicitDenominator/2)/explicitDenominator)
 		} else {
 			ticks := int64(1)
 			if len(source.Delays) != 0 {
@@ -305,11 +312,11 @@ func (s *Service) editedFrameTiming(ctx context.Context, v Session, req CreateRe
 				}
 				ticks = int64(source.Delays[n])
 			}
-			if ticks*int64(rate) < sourceRate {
+			if ticks*tickScale < sourceDenominator {
 				return nil, 0, 0, 0, fmt.Errorf("출력 형식으로 유지할 수 없는 프레임 간격입니다. 프레임 시간을 직접 지정하세요.")
 			}
 			originalTicks += ticks
-			rounded := (originalTicks*int64(rate) + sourceRate/2) / sourceRate
+			rounded := (originalTicks*tickScale + sourceDenominator/2) / sourceDenominator
 			delay = rounded - roundedTicks
 			roundedTicks = rounded
 		}

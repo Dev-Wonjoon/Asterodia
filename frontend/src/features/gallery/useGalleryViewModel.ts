@@ -7,13 +7,16 @@ import { useDownloadViewModel } from '@renderer/features/download/useDownloadVie
 import { createGalleryStore } from './galleryStore'
 import { useContentVisibility } from '@renderer/shared/hooks/useContentVisibility'
 
-export function useGalleryViewModel(favoritesOnly = false, filter?: MediaFilter, galleryView: GalleryView = 'all', showAlbumFiles = false, presentation?: { sort: GallerySort; descending: boolean; details: boolean }) {
+export function useGalleryViewModel(favoritesOnly = false, filter?: MediaFilter, galleryView: GalleryView = 'all', showAlbumFiles = false, presentation?: {
+    sort: GallerySort; descending: boolean; details: boolean; reuseTotalOnAppend?: boolean
+}) {
     const { showToast } = useToast()
     const contentVisibility = useContentVisibility()
 
     const store = useMemo(
         () => createGalleryStore(getApi().media, { favoritesOnly, expandAlbums: true, albumCards: true, galleryView, showAlbumFiles, ...presentation }),
-        [favoritesOnly, galleryView, showAlbumFiles, contentVisibility.key, contentVisibility.showHidden, presentation?.sort, presentation?.descending, presentation?.details]
+        [favoritesOnly, galleryView, showAlbumFiles, contentVisibility.key, contentVisibility.showHidden,
+            presentation?.sort, presentation?.descending, presentation?.details, presentation?.reuseTotalOnAppend]
     )
 
     const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)

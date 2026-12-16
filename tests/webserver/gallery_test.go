@@ -96,8 +96,9 @@ func TestGalleryExpansionAcrossAlbumsAndPages(t *testing.T) {
 			} `json:"galleryFile"`
 			Offset int `json:"galleryFileOffset"`
 		} `json:"data"`
-		Total  int `json:"total"`
-		Offset int `json:"offset"`
+		Total       int  `json:"total"`
+		Offset      int  `json:"offset"`
+		HasNextPage bool `json:"hasNextPage"`
 	}
 	if err := json.Unmarshal(data, &public); err != nil {
 		t.Fatal(err)
@@ -115,7 +116,18 @@ func TestGalleryExpansionAcrossAlbumsAndPages(t *testing.T) {
 	if len(public.Data) != 48 || public.Offset != 0 || public.Total != 55 {
 		t.Fatal(string(data))
 	}
-	for _, query := range []string{"gallery=1&refreshCount=-1", "gallery=1&refreshCount=10001", "gallery=1&refreshCount=bad", "gallery=0&refreshCount=48"} {
+	code, _, data = f.request(t, "GET", fmt.Sprintf("/api/library?gallery=1&expanded=%d&limit=24&offset=24&knownTotal=48", album), nil)
+	if err := json.Unmarshal(data, &public); err != nil {
+		t.Fatal(err)
+	}
+	if code != 200 || public.Total != 48 || public.Offset != 24 || len(public.Data) != 24 || !public.HasNextPage {
+		t.Fatalf("public continuation: %d %s", code, data)
+	}
+	for _, query := range []string{
+		"gallery=1&refreshCount=-1", "gallery=1&refreshCount=10001", "gallery=1&refreshCount=bad", "gallery=0&refreshCount=48",
+		"gallery=1&offset=24&knownTotal=-1", "gallery=1&offset=24&knownTotal=bad", "gallery=1&knownTotal=48",
+		"gallery=1&offset=24&anchor=1&knownTotal=48", "gallery=0&offset=24&knownTotal=48",
+	} {
 		if code, _, _ := f.request(t, "GET", "/api/library?limit=24&"+query, nil); code != 400 {
 			t.Fatalf("invalid refresh accepted: %s => %d", query, code)
 		}

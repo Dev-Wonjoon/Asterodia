@@ -41,6 +41,7 @@ import { matchShortcut } from '../../../../internal/webserver/web/shortcuts.js'
 import { useGalleryKeyboardFocus } from './useGalleryKeyboardFocus'
 import { ContentFilterNotice } from '@renderer/shared/components/ui/ContentFilterNotice'
 import { prepareRemoval, removalConfirmation, removalCounts, removalLabel, selectedRemovalCounts } from './galleryRemoval'
+import { useSearchResultNavigation } from '../search/useSearchResultNavigation'
 
 function CardSelectionIcon({ selected }: { selected: boolean }) {
     const Icon = selected ? SquareCheck : Square
@@ -56,6 +57,7 @@ export const GalleryPage = ({
     importRequest = 0,
     onImportHandled,
     onExplorerChange,
+    searchResultNavigation = false,
     emptyMessage = translate("gallery.noCollectionsRegistered")
 }: {
     favoritesOnly?: boolean
@@ -64,6 +66,7 @@ export const GalleryPage = ({
     importRequest?: number
     onImportHandled?: () => void
     onExplorerChange?: (open: boolean) => void
+    searchResultNavigation?: boolean
     emptyMessage?: string
 } = {}): React.JSX.Element => {
     useLanguage()
@@ -74,7 +77,11 @@ export const GalleryPage = ({
     const [showAlbumFiles, setShowAlbumFiles] = useState(false)
     const presentation = useGalleryPreferences()
     const details = presentation.layout === 'details'
-    const { store, snapshot: state, openInFolder, downloads, contentVisibility } = useGalleryViewModel(favoritesOnly, filter, galleryView, showAlbumFiles, { sort: presentation.sort, descending: presentation.descending, details })
+    const { store, snapshot: state, openInFolder, downloads, contentVisibility } = useGalleryViewModel(favoritesOnly, filter, galleryView, showAlbumFiles, {
+        sort: presentation.sort, descending: presentation.descending, details,
+        ...(searchResultNavigation ? { reuseTotalOnAppend: true } : {}),
+    })
+    const filterKey = JSON.stringify(filter ?? {})
     const activeJobs = useMemo(() => !favoritesOnly && !filter && galleryView === 'all' ? downloads.activeJobs : [], [favoritesOnly, filter, galleryView, downloads.activeJobs])
     const [downloadDetailId, setDownloadDetailId] = useState<string | null>(null)
     useEffect(() => () => downloads.closeDetail(), [downloads.closeDetail])
@@ -85,7 +92,7 @@ export const GalleryPage = ({
         }
     }, [activeJobs, downloadDetailId, downloads.closeDetail])
 
-    useEffect(() => { ++generation.current; return () => { ++generation.current } }, [store])
+    useLayoutEffect(() => { ++generation.current; return () => { ++generation.current } }, [store, filterKey])
     const listScrollRef = useRef<HTMLDivElement>(null)
     const [explorerId, setExplorerId] = useState<number | null>(null)
     const [duplicatesOpen, setDuplicatesOpen] = useState(false)
@@ -215,7 +222,6 @@ export const GalleryPage = ({
     const sentinelRef = useRef<HTMLDivElement>(null)
     const [albumAnchor, setAlbumAnchor] = useState<{ id: number; top: number } | null>(null)
 
-    const filterKey = JSON.stringify(filter ?? {})
     useEffect(() => {
         mediaEditRequest.current++; mediaEditPending.current = false
         setMediaEditLoading(false); setMediaEditError('')
@@ -322,6 +328,13 @@ export const GalleryPage = ({
     const disabled = state.busy || bulk.busy || albumDropBusy || list.status !== 'ready'
     const toolbarDisabled = disabled || moveBusy || draftDirty || state.needsRefresh || mergeSelection !== null || libraryViewOpen
     const pageDisabled = toolbarDisabled || list.refreshing
+    const resultNavigation = useSearchResultNavigation({
+        enabled: searchResultNavigation, store, filterKey,
+        detailMediaId: downloadDetailId === null ? state.detail.mediaId : null,
+        blocked: disabled || moveBusy || state.needsRefresh || libraryViewOpen || mergeSelection !== null ||
+            list.refreshing || list.loadingMore || state.detail.status === 'loading' || viewer !== null || tagCommand !== null,
+        select: selectDetail,
+    })
     const importedRequest = useRef(0)
     useEffect(() => {
         if (!importRequest || importedRequest.current === importRequest || favoritesOnly || toolbarDisabled || importBusy) return
@@ -372,7 +385,7 @@ export const GalleryPage = ({
         'gallery.select': { enabled: cardEnabled, run: () => { const item = focusedMedia(); if (item) pointerSelection.select(item, { ctrlKey: false, metaKey: false, shiftKey: false }, true) } },
         'gallery.all': { enabled: () => !pageDisabled && !viewer, run: pointerSelection.all },
         'gallery.view': { enabled: cardEnabled, run: () => { const item = focusedMedia(); if (item) { if (item.galleryFile) setViewer({ mediaId: item.id, fileId: item.galleryFile.id }); else void openAlbum(item.id) } } },
-        'gallery.details': { enabled: cardEnabled, run: () => { const item = focusedMedia(); if (item) void selectDetail(item.id, item.galleryFileOffset) } },
+        'gallery.details': { enabled: cardEnabled, run: () => { const item = focusedMedia(); if (item) resultNavigation.open(item) } },
         'gallery.menu': { enabled: cardEnabled, run: () => { const item = focusedMedia(); if (item) [...pointerSelection.gridRef.current?.querySelectorAll<HTMLElement>('[data-selection-key]') ?? []].find(card => card.dataset.selectionKey === gallerySelectionKey(item))?.querySelector<HTMLButtonElement>('[data-card-menu]')?.click() } },
         'gallery.favorite': { enabled: () => metadataActionEnabled() && (selection.length > 0 || !focusedMedia()?.galleryFile), run: () => {
             if (selection.length) void bulk.run(selection.some(target => !list.page.data.find(item => item.id === target.mediaId)?.isFavorite) ? 'favorite' : 'unfavorite')
@@ -549,7 +562,8 @@ export const GalleryPage = ({
         {mergeSelection && <FolderMergeDialog selection={mergeSelection} onClose={() => setMergeSelection(null)} onChanged={() => { clearSelection(); void store.refresh() }} onStarted={(jobId, error) => moveControls.current?.track(jobId, error)} />}
         <ListDetailLayout
             detailLabel={downloadDetailId ? translate("download.downloadDetails") : translate("gallery.mediaDetails")}
-            detailKey={downloadDetailId ? 'download:' + downloadDetailId : state.detail.mediaId}
+            detailKey={downloadDetailId ? 'download:' + downloadDetailId : resultNavigation.key ?? state.detail.mediaId}
+            detailNavigation={resultNavigation.controls}
             onClose={closeDetail}
             listRef={listScrollRef}
             closeDisabled={state.busy || bulk.busy || moveBusy || albumDropBusy || tagCommand !== null}
@@ -693,7 +707,7 @@ export const GalleryPage = ({
                             previewPath={media.galleryFile ? media.galleryFile.thumbnailPath ?? media.galleryFile.previewPath ?? (media.galleryFile.kind === 'image' ? media.galleryFile.filepath : null) : media.cover?.path ?? null}
                             onView={() => setViewer({ mediaId: media.id, fileId: media.galleryFile?.id })}
                             onOpen={!media.galleryFile ? () => { void openAlbum(media.id) } : undefined}
-                            onDetails={() => { void selectDetail(media.id, media.galleryFileOffset) }}
+                            onDetails={() => resultNavigation.open(media)}
                             selection={(!media.galleryFile || details) && <label className={(details ? 'absolute left-1 top-1/2 -translate-y-1/2 ' : 'absolute right-2 top-2 ') + 'z-10 flex size-7 items-center justify-center rounded-lg bg-[var(--bg-sidebar)] shadow-sm hover:bg-[var(--bg-hover)]'} onClick={event => event.stopPropagation()}>
                                 <input type="checkbox" data-gallery-select className="peer absolute inset-0 m-0 size-full cursor-pointer opacity-0 disabled:cursor-default" aria-label={(media.galleryFile?.title || media.galleryFile?.relativePath || media.galleryFile?.fileKey || media.title) + translate("gallery.suffix.select")} checked={pointerSelection.entries.has(gallerySelectionKey(media))} disabled={toolbarDisabled} onChange={() => {}} onClick={event => pointerSelection.select(media, event, true)} />
                                 <CardSelectionIcon selected={pointerSelection.entries.has(gallerySelectionKey(media))} />
@@ -726,7 +740,7 @@ export const GalleryPage = ({
                                 onToggleFavorite={() => toggleFavorite(media.id)}
                                 onOpenFolder={() => void openCardFolder(media)}
                                 onView={media.fileCount > 0 ? () => setViewer({ mediaId: media.id, fileId: media.galleryFile?.id }) : undefined}
-                                onDetails={() => { void selectDetail(media.id, media.galleryFileOffset) }}
+                                onDetails={() => resultNavigation.open(media)}
                                 onCreateAnimation={canEditMedia(editCandidate) ? () => { void openAnimationEditor(media) } : undefined}
                                 animationEditorLabel={editCandidate?.kind === 'image' ? translate('editor.editAnimation') : undefined}
                                 editorDisabled={mediaEditLoading}

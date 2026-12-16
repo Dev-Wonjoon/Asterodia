@@ -23,13 +23,24 @@ type AnimationQuality struct {
 	WebPPreset string `json:"webpPreset,omitempty"`
 }
 type AnimationColor struct {
-	Brightness int `json:"brightness"`
-	Saturation int `json:"saturation"`
+	Brightness int  `json:"brightness"`
+	Saturation int  `json:"saturation"`
+	Contrast   *int `json:"contrast,omitempty"` // Omitted contrast and gamma are neutral at 100%.
+	Gamma      *int `json:"gamma,omitempty"`
 }
 
 func (c *AnimationColor) Validate() error {
-	if c != nil && (c.Brightness < -100 || c.Brightness > 100 || c.Saturation < 0 || c.Saturation > 200) {
+	if c == nil {
+		return nil
+	}
+	if c.Brightness < -100 || c.Brightness > 100 || c.Saturation < 0 || c.Saturation > 200 {
 		return fmt.Errorf("명도는 -100~100, 채도는 0~200으로 지정하세요")
+	}
+	if c.Contrast != nil && (*c.Contrast < 100 || *c.Contrast > 200) {
+		return fmt.Errorf("고대비는 100~200%%로 지정하세요")
+	}
+	if c.Gamma != nil && (*c.Gamma < 50 || *c.Gamma > 200) {
+		return fmt.Errorf("중간톤은 50~200%%로 지정하세요")
 	}
 	return nil
 }
@@ -50,6 +61,16 @@ func (c *AnimationColor) filter() string {
 	if c.Brightness != 0 {
 		gain := float64(100+c.Brightness) / 100
 		filters = append(filters, fmt.Sprintf("colorchannelmixer=rr=%.2f:gg=%.2f:bb=%.2f", gain, gain, gain))
+	}
+	if c.Contrast != nil && *c.Contrast != 100 {
+		// Match CSS contrast around the sRGB midpoint, preserving alpha.
+		channel := fmt.Sprintf("(val-maxval/2)*%.2f+maxval/2", float64(*c.Contrast)/100)
+		filters = append(filters, fmt.Sprintf("lutrgb=r=%s:g=%s:b=%s", channel, channel, channel))
+	}
+	if c.Gamma != nil && *c.Gamma != 100 {
+		// Apply the same sRGB exponent as the preview, leaving alpha untouched.
+		channel := fmt.Sprintf("maxval*pow(val/maxval\\,%.10f)", 100/float64(*c.Gamma))
+		filters = append(filters, fmt.Sprintf("lutrgb=r=%s:g=%s:b=%s", channel, channel, channel))
 	}
 	return strings.Join(filters, ",")
 }
