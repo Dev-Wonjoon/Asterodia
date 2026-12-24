@@ -33,6 +33,53 @@ async function contextMenu(target: Element, pointer = true) {
     return event
 }
 
+it('floats the full image at 250% without a backdrop inside the viewport on mouse hover', async () => {
+    const { element } = cardActions()
+    await mount(h(GalleryCard, { ...element.props, previewPath: '/portrait.jpg', resolveUrl: path => path ?? null }))
+    const card = document.querySelector('article')!, image = card.querySelector<HTMLImageElement>('[data-card-focus] img')!
+    const preview = () => document.querySelector<HTMLImageElement>('[data-gallery-floating-thumbnail]')
+    vi.spyOn(image, 'getBoundingClientRect').mockReturnValue(new DOMRect(window.innerWidth - 240, 4, 240, 135))
+    expect(image.classList.contains('object-contain')).toBe(true)
+
+    const enter = (pointerType: string) => act(async () => card.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType })))
+    await enter('touch')
+    expect(preview()).toBeNull()
+    await enter('mouse')
+    expect(preview()).toBeNull()
+    Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 480 }, naturalHeight: { value: 720 } })
+    await act(async () => image.dispatchEvent(new Event('load')))
+
+    const floating = preview()!
+    expect(floating.parentElement).toBe(document.body)
+    expect(floating.src).toBe(image.src)
+    expect(floating.classList.contains('pointer-events-none')).toBe(true)
+    expect(floating.classList.contains('object-contain')).toBe(true)
+    expect(floating.className).not.toMatch(/\b(?:bg|ring|shadow)-/)
+    expect(floating.style.width).toBe('225px')
+    expect(floating.style.height).toBe('337.5px')
+    expect(floating.style.left).toBe(`${window.innerWidth - 233}px`)
+    expect(floating.style.top).toBe('8px')
+    expect(floating.style.transitionDuration).toBe('100ms')
+    expect(floating.classList.contains('starting:opacity-0')).toBe(true)
+
+    await act(async () => window.dispatchEvent(new Event('scroll')))
+    expect(preview()).toBeNull()
+    await enter('mouse')
+    const fading = preview()!
+    const leave = () => act(async () => card.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse', relatedTarget: document.body })))
+    await leave()
+    expect(preview()).toBe(fading)
+    expect(fading.classList.contains('opacity-0')).toBe(true)
+
+    await enter('mouse')
+    expect(preview()).toBe(fading)
+    expect(fading.classList.contains('opacity-100')).toBe(true)
+
+    await leave()
+    await act(async () => fading.dispatchEvent(Object.assign(new Event('transitionend', { bubbles: true }), { propertyName: 'opacity' })))
+    expect(preview()).toBeNull()
+})
+
 it('opens the existing card menu from a right click without selecting or viewing the card', async () => {
     const { element, p, onSelect } = cardActions()
     await mount(element)

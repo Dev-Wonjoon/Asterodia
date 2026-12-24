@@ -1,5 +1,6 @@
 import { getLocale, translate, useLanguage } from '@renderer/shared/i18n'
-import type { DragEvent, MouseEvent, ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import type { MediaSummaryDto } from '@contracts/media-v2'
 import { MediaPreview } from '@renderer/shared/components/media/MediaPreview'
 import { Music2, Pin } from 'lucide-react'
@@ -8,6 +9,57 @@ import { GALLERY_DETAILS_MIN_WIDTH, GALLERY_DETAILS_ROW_HEIGHT } from './gallery
 import { PlatformLink, platformLinkNames } from './PlatformLink'
 
 export const galleryGridClass = 'gallery-grid grid items-start gap-4'
+
+const THUMBNAIL_FADE_MS = 100
+
+function FloatingThumbnail({ anchor, visible, onDismiss }: { anchor: HTMLButtonElement; visible: boolean; onDismiss: () => void }) {
+    const [preview, setPreview] = useState<{ src: string; left: number; top: number; width: number; height: number } | null>(null)
+
+    useLayoutEffect(() => {
+        const place = () => {
+            const image = anchor.querySelector('img')
+            if (!image?.complete || !image.naturalWidth || !image.naturalHeight) { setPreview(null); return }
+            const rect = image.getBoundingClientRect()
+            const inset = 8, viewportWidth = window.innerWidth, viewportHeight = window.innerHeight
+            if (!rect.width || !rect.height || viewportWidth <= inset * 2 || viewportHeight <= inset * 2) { setPreview(null); return }
+            const { naturalWidth, naturalHeight } = image
+            const fittedScale = Math.min(rect.width / naturalWidth, rect.height / naturalHeight)
+            const scale = Math.min(fittedScale * 2.5, (viewportWidth - inset * 2) / naturalWidth, (viewportHeight - inset * 2) / naturalHeight)
+            const width = naturalWidth * scale, height = naturalHeight * scale
+            const left = Math.max(inset, Math.min(rect.left + (rect.width - width) / 2, viewportWidth - width - inset))
+            const top = Math.max(inset, Math.min(rect.top + (rect.height - height) / 2, viewportHeight - height - inset))
+            setPreview({ src: image.currentSrc || image.src, left, top, width, height })
+        }
+        place()
+        anchor.addEventListener('load', place, true)
+        anchor.addEventListener('error', place, true)
+        window.addEventListener('resize', place)
+        window.addEventListener('scroll', onDismiss, true)
+        window.addEventListener('blur', onDismiss)
+        return () => {
+            anchor.removeEventListener('load', place, true)
+            anchor.removeEventListener('error', place, true)
+            window.removeEventListener('resize', place)
+            window.removeEventListener('scroll', onDismiss, true)
+            window.removeEventListener('blur', onDismiss)
+        }
+    }, [anchor, onDismiss])
+
+    useEffect(() => {
+        if (visible) return
+        if (!preview || window.matchMedia('(prefers-reduced-motion: reduce)').matches) { onDismiss(); return }
+        // The browser may skip transitionend if the pointer leaves before the first paint.
+        const fallback = window.setTimeout(onDismiss, THUMBNAIL_FADE_MS + 50)
+        return () => window.clearTimeout(fallback)
+    }, [visible, preview, onDismiss])
+
+    if (!preview) return null
+    const { src, ...position } = preview
+    return createPortal(<img data-gallery-floating-thumbnail aria-hidden="true" alt="" draggable={false} src={src}
+        style={{ ...position, transitionDuration: `${THUMBNAIL_FADE_MS}ms` }}
+        className={'pointer-events-none fixed z-40 object-contain transition-opacity ease-linear motion-reduce:transition-none ' + (visible ? 'opacity-100 starting:opacity-0' : 'opacity-0')}
+        onTransitionEnd={event => { if (!visible && event.propertyName === 'opacity') onDismiss() }} />, document.body)
+}
 
 /** The desktop and HTTP clients render this same card. Actions depend on the client. */
 export function GalleryCard({ media, previewPath, resolveUrl, selected, active, selection, disabled, viewDisabled, onView, onOpen, onDetails, onSelect, selectionKey, onAlbumDragStart, onAlbumDragEnd, onAlbumDragOver, onAlbumDragLeave, onAlbumDrop, albumDropActive, children, details = false }: {
@@ -34,6 +86,8 @@ export function GalleryCard({ media, previewPath, resolveUrl, selected, active, 
     children: ReactNode
 }) {
     useLanguage()
+    const [hover, setHover] = useState<{ anchor: HTMLButtonElement; visible: boolean } | null>(null)
+    const dismissThumbnail = useCallback(() => setHover(null), [])
     const title = media.galleryFile?.title || media.title
     const filename = (media.galleryFile?.relativePath || media.galleryFile?.filepath || '').split(/[\\/]/).pop() ?? ''
     const extensionIndex = filename.lastIndexOf('.')
@@ -46,12 +100,21 @@ export function GalleryCard({ media, previewPath, resolveUrl, selected, active, 
     function openCardMenu(card: HTMLElement): boolean {
         const trigger = card.querySelector<HTMLButtonElement>('[data-card-menu]')
         if (disabled || !trigger || trigger.disabled) return false
+        dismissThumbnail()
         const event = new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })
         trigger.dispatchEvent(event)
         return event.defaultPrevented
     }
     return <article data-gallery-details={details || undefined} data-album-id={media.id} data-selection-key={selectionKey} data-selected={selected || undefined} data-detail-trigger
         draggable={onAlbumDragStart ? draggable : undefined} data-album-draggable={draggable || undefined}
+        onPointerEnter={event => {
+            if (event.pointerType === 'mouse' && !event.buttons && !details && !viewDisabled) {
+                const anchor = event.currentTarget.querySelector<HTMLButtonElement>('[data-card-focus]')
+                if (anchor) setHover({ anchor, visible: true })
+            }
+        }}
+        onPointerLeave={() => setHover(current => current?.visible ? { ...current, visible: false } : current)}
+        onPointerDown={dismissThumbnail} onPointerCancel={dismissThumbnail}
         onClickCapture={event => {
             if (onSelect && !viewDisabled && event.detail === 1 && !(event.target as Element).closest('input,label,a,[data-action-boundary],button:not([data-card-select])')) {
                 event.currentTarget.querySelector<HTMLButtonElement>('[data-card-focus]')?.focus({ preventScroll: true })
@@ -70,6 +133,7 @@ export function GalleryCard({ media, previewPath, resolveUrl, selected, active, 
             }
         }}
         onDragStart={event => {
+            dismissThumbnail()
             if (draggable && !(event.target as Element).closest('input,label,a,[data-action-boundary],button:not([data-card-select])')) onAlbumDragStart?.(event)
             else if (onSelect || onAlbumDragStart) event.preventDefault()
         }}
@@ -94,9 +158,10 @@ export function GalleryCard({ media, previewPath, resolveUrl, selected, active, 
         {media.isPinned && <span title={translate("gallery.pinned")} aria-label={translate("gallery.pinned")} className="pointer-events-none absolute left-2 top-2 z-10 flex size-7 items-center justify-center rounded bg-[var(--bg-sidebar)] text-[var(--color-primary)] shadow-sm"><Pin className="size-4" fill="currentColor" aria-hidden="true" /></span>}
         <button type="button" data-card-select data-card-focus disabled={viewDisabled || (!onSelect && !onOpen && media.fileCount === 0)} aria-label={onOpen ? translate('explorer.openAlbum', { name: title }) : title + (onSelect ? translate("gallery.selectDoubleClickToView") : translate("gallery.view"))} onClick={event => { if (!onSelect || event.detail === 0 && !event.ctrlKey && !event.shiftKey && !event.metaKey) (onOpen ?? onView)(); else if (event.detail < 2) onSelect(event) }}
             className="block w-full overflow-hidden rounded-t-xl text-left disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]">
-            <MediaPreview draggable={false} path={previewPath} resolveUrl={resolveUrl} title={media.title} className="aspect-video w-full bg-[var(--bg-active)] object-cover"
+            <MediaPreview draggable={false} path={previewPath} resolveUrl={resolveUrl} title={media.title} className="aspect-video w-full bg-[var(--bg-active)] object-contain"
                 fallback={isAudio ? <div className="flex aspect-video w-full items-center justify-center bg-[var(--bg-active)] text-[var(--text-muted)]" aria-label={translate('media.audio')}><Music2 className="size-12" aria-hidden="true" /></div> : undefined} />
         </button>
+        {hover && previewPath && !viewDisabled && !albumDropActive && <FloatingThumbnail anchor={hover.anchor} visible={hover.visible} onDismiss={dismissThumbnail} />}
         <div className="space-y-1 p-3">
             <h2 className="truncate font-medium"><button type="button" data-card-select aria-label={title + translate("gallery.suffix.details")} disabled={onSelect ? viewDisabled : disabled} onClick={event => { if (!onSelect || event.detail === 0 && !event.ctrlKey && !event.shiftKey && !event.metaKey) onDetails(); else if (event.detail < 2) onSelect(event) }}
                 className="block w-full truncate text-left hover:underline focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]">{media.galleryFile ? media.galleryFile.title || media.galleryFile.relativePath || translate("gallery.file", { fileId: (media.galleryFileOffset ?? 0) + 1 }) : media.title}</button></h2>
