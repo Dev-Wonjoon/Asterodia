@@ -316,9 +316,5 @@ func (g *InstagramExtractor) downloadInstagramEmbed(ctx context.Context, origina
 	if _, err := expected.InstagramTargets(originalURL); err != nil {
 		return nil, err
 	}
-	return downloadDirectMedia(ctx, originalURL, expected, stageDir, "Instagram", g.saveInstagramMedia)
-}
-
-func (g *InstagramExtractor) saveInstagramMedia(ctx context.Context, address, extension string, out io.Writer) error {
-	return saveAnonymousMedia(ctx, address, extension, out, g.instagramGET, "Instagram")
+	return downloadDirectMedia(ctx, originalURL, expected, stageDir, "Instagram", g.instagramGET)
 }
