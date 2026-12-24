@@ -126,9 +126,7 @@ func (g *ThreadsExtractor) get(ctx context.Context, address string, media bool) 
 }
 
 func (g *ThreadsExtractor) download(ctx context.Context, original string, data GalleryDLDiscovery, dir string) ([]string, error) {
-	return downloadDirectMedia(ctx, original, data, dir, "Threads", func(ctx context.Context, address, ext string, out io.Writer) error {
-		return saveAnonymousMedia(ctx, address, ext, out, g.get, "Threads")
-	})
+	return downloadDirectMedia(ctx, original, data, dir, "Threads", g.get)
 }
 
 type threadsCandidate struct {

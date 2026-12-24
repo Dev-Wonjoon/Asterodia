@@ -399,11 +399,43 @@ func instagramPhoto(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
+func TestInstagramEmbedChoosesExtensionFromMediaBody(t *testing.T) {
+	const photoURL = "https://scontent.cdninstagram.com/photo.png?signature=one%2Btwo&token=x"
+	photo := instagramPhoto(t)
+	post := instagramFixturePost("GraphImage")
+	post["display_url"] = photoURL
+	client := instagramFixtureClient(t, instagramEmbedFixture(t, post, false), func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != photoURL {
+			t.Fatal("사진 주소가 변경되었습니다")
+		}
+		response := instagramResponse(r, http.StatusOK, photo)
+		response.Header.Set("Content-Type", "image/jpeg")
+		return response, nil
+	})
+	g := engine.GalleryDL{HTTPClient: client}
+	plan, err := discoverInstagram(&g, t.Context(), embedOriginalURL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage, err := os.MkdirTemp(engineTestRoot(t, "engine-parsers"), "instagram-media-format-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := plan.Download(t.Context(), stage, nil)
+	if err != nil || len(paths) != 1 || filepath.Ext(paths[0]) != ".jpg" {
+		t.Fatal("JPEG 응답을 .jpg로 저장하지 못했습니다", paths, err)
+	}
+	data, err := os.ReadFile(paths[0])
+	if err != nil || !bytes.Equal(data, photo) {
+		t.Fatal("저장한 사진의 내용이 다릅니다", err)
+	}
+}
+
 func TestInstagramEmbedDownload(t *testing.T) {
 	photo := instagramPhoto(t)
 	// A minimal MP4 file-type box is enough to verify transport and MIME sniffing.
 	video := []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'm', 'p', '4', '2', 0, 0, 0, 0, 'm', 'p', '4', '2', 'i', 's', 'o', 'm'}
-	for _, scenario := range []string{"success", "expired", "truncated", "html-response", "cancelled"} {
+	for _, scenario := range []string{"success", "expired", "truncated", "html-response", "image-instead-of-video", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := engineTestRoot(t, "engine-parsers")
 			stage, err := os.MkdirTemp(root, "instagram-embed-")
@@ -435,6 +467,8 @@ func TestInstagramEmbedDownload(t *testing.T) {
 						return response, nil
 					case "html-response":
 						return instagramResponse(r, http.StatusOK, []byte("<html>login required</html>")), nil
+					case "image-instead-of-video":
+						return instagramResponse(r, http.StatusOK, photo), nil
 					}
 					body = video
 				} else if r.URL.String() != embedPhotoURL {

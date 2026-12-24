@@ -148,7 +148,7 @@ func anonymousMediaGET(ctx context.Context, supplied *http.Client, address strin
 	return response, nil
 }
 
-func downloadDirectMedia(ctx context.Context, originalURL string, expected GalleryDLDiscovery, stageDir string, label string, save func(context.Context, string, string, io.Writer) error) (paths []string, resultErr error) {
+func downloadDirectMedia(ctx context.Context, originalURL string, expected GalleryDLDiscovery, stageDir string, label string, get func(context.Context, string, bool) (*http.Response, error)) (paths []string, resultErr error) {
 	targets, err := expected.Targets(originalURL)
 	if err != nil {
 		return nil, err
@@ -188,14 +188,13 @@ func downloadDirectMedia(ctx context.Context, originalURL string, expected Galle
 			return nil, err
 		}
 		createdDirs = append(createdDirs, dir)
-		path := filepath.Join(dir, "media."+metadataText(metadata, "extension"))
-		partial := path + ".part"
+		partial := filepath.Join(dir, "media."+metadataText(metadata, "extension")+".part")
 		out, err := os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return nil, err
 		}
 		createdFiles = append(createdFiles, partial)
-		err = save(ctx, file.URL, metadataText(metadata, "extension"), out)
+		extension, err := saveAnonymousMedia(ctx, file.URL, target.Kind, out, get, label)
 		closeErr := out.Close()
 		if err != nil {
 			return nil, fmt.Errorf("%s %d번째 파일 저장 실패: %w", label, i+1, err)
@@ -203,6 +202,7 @@ func downloadDirectMedia(ctx context.Context, originalURL string, expected Galle
 		if closeErr != nil {
 			return nil, closeErr
 		}
+		path := filepath.Join(dir, "media."+extension)
 		if err := os.Rename(partial, path); err != nil {
 			return nil, err
 		}
@@ -215,31 +215,38 @@ func downloadDirectMedia(ctx context.Context, originalURL string, expected Galle
 	return paths, nil
 }
 
-func saveAnonymousMedia(ctx context.Context, address, extension string, out io.Writer, get func(context.Context, string, bool) (*http.Response, error), label string) error {
+func saveAnonymousMedia(ctx context.Context, address, expectedKind string, out io.Writer, get func(context.Context, string, bool) (*http.Response, error), label string) (string, error) {
 	response, err := get(ctx, address, true)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer response.Body.Close()
 	prefix := make([]byte, 512)
 	n, err := io.ReadFull(response.Body, prefix)
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		return err
+		return "", err
 	}
 	prefix = prefix[:n]
-	typeName := http.DetectContentType(prefix)
-	wantType := map[string]string{"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "mp4": "video/mp4"}[extension]
-	if n == 0 || wantType == "" || typeName != wantType {
-		return fmt.Errorf("%s 응답이 요청한 사진·영상 파일이 아닙니다", label)
+	var extension, kind string
+	switch http.DetectContentType(prefix) {
+	case "image/jpeg":
+		extension, kind = "jpg", "image"
+	case "image/png":
+		extension, kind = "png", "image"
+	case "video/mp4":
+		extension, kind = "mp4", "video"
+	}
+	if kind == "" || kind != expectedKind {
+		return "", fmt.Errorf("%s 응답이 요청한 사진·영상 파일이 아닙니다", label)
 	}
 	written, err := io.Copy(out, io.MultiReader(bytes.NewReader(prefix), response.Body))
 	if err != nil {
-		return err
+		return "", err
 	}
 	if response.ContentLength >= 0 && written != response.ContentLength {
-		return io.ErrUnexpectedEOF
+		return "", io.ErrUnexpectedEOF
 	}
-	return ctx.Err()
+	return extension, ctx.Err()
 }
 
 func ytdlpDownloadPlan(req ExtractRequest, targets []YtdlpTarget, backend YtdlpBackend) DownloadPlan {
