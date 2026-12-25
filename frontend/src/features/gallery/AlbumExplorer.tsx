@@ -109,6 +109,18 @@ function AlbumExplorerView({ visibility, mediaId, initialFilter, initial, rememb
     }, [page])
     useEffect(() => { if (page) setSelected(previous => new Set([...previous].filter(key => page.data.some(entry => entryKey(entry) === key)))) }, [page])
     const closeViewer = useCallback(() => setViewer(null), [])
+    const [viewerFavoritesChanged, setViewerFavoritesChanged] = useState(false)
+    function viewerFavoriteChanged() {
+        if (!live.current) return
+        setViewerFavoritesChanged(true)
+        onChanged()
+    }
+    useEffect(() => {
+        if (viewer || !viewerFavoritesChanged) return
+        restore.current = { ...snapshot.current, focused: focused.current }
+        setViewerFavoritesChanged(false)
+        reader.refresh()
+    }, [viewer, viewerFavoritesChanged])
     const entries = page?.data ?? [], targets = entries.filter(entry => selected.has(entryKey(entry)))
     const editable = targets.length === 1 && targets[0].kind === 'album' && targets[0].album.isUserAlbum ? targets[0].album : targets.length === 0 && page?.album.isUserAlbum ? page.album : null
     const removableFiles = page?.album.isUserAlbum && targets.length > 0 && targets.every(entry => entry.kind === 'file' && entry.albumId === mediaId)
@@ -286,7 +298,7 @@ function AlbumExplorerView({ visibility, mediaId, initialFilter, initial, rememb
         {metadataError && <p role="alert" className="text-sm text-red-500">{metadataError}</p>}
         {conversion && <BatchConvertPanel selection={conversion} allowReveal={allowReveal} onClose={() => setConversion(null)} onChanged={() => { reader.refresh(); onChanged() }} />}
         {conversionError && <p role="alert">{conversionError}</p>}
-        {viewer && <MediaViewer {...viewer} onClose={closeViewer} />}
+        {viewer && <MediaViewer {...viewer} onClose={closeViewer} onFavoriteChanged={fileFavorites ? viewerFavoriteChanged : undefined} />}
         {action && page && <AlbumExplorerDialog action={action} current={page.album} onClose={() => setAction(null)} onSaved={(album, deleted) => {
             setAction(null); setSelected(new Set()); onChanged()
             if (deleted && album.id === mediaId) { const parent = page.breadcrumbs[page.breadcrumbs.length - 2]; if (parent) navigate(parent.id); else onClose() }

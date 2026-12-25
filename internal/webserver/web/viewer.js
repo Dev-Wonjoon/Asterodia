@@ -3,12 +3,12 @@ import { mountVideoPlayer } from './player.js';
 import { createFullscreenController } from './fullscreen.js';
 import { createViewerQueue } from './viewer-queue.js';
 import { createViewerImagePreload } from './viewer-image-preload.js';
-import { isTextInput, isComposing, matchShortcut, blockingDialog } from './shortcuts.js';
+import { isTextInput, isComposing, matchShortcut, blockingDialog, shortcutAria, shortcutKeys } from './shortcuts.js';
 import { mountViewerViewport } from './viewer-viewport.js';
 import { mountViewerPicker } from './viewer-picker.js';
 
 // Adapters keep desktop paths and browser endpoints outside the shared viewer.
-export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, contentURL, previewURL, thumbnailURL, listMedia, getAlbum, windowFullscreen, onClose = () => {} }) {
+export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, contentURL, previewURL, thumbnailURL, listMedia, getAlbum, windowFullscreen, setFavorite, onClose = () => {} }) {
     const doc = document, previousFocus = doc.activeElement, oldOverflow = doc.body.style.overflow;
     for (const media of doc.querySelectorAll('audio,video')) media.pause();
     const node = (tag, cls, value) => { const el = doc.createElement(tag); if (cls) el.className = cls; if (value) bindText(el, typeof value === 'function' ? value : () => value); return el; };
@@ -22,10 +22,15 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
     const modes = node('div', 'sbv-modes'); modes.setAttribute('role', 'group'); bindAttribute(modes, 'aria-label', () => translate('viewer.viewMode'));
     const separate = button(() => translate('viewer.differentMedia'), () => setMode(false), modes);
     const linked = button(() => translate('viewer.sameMedia'), () => setMode(true), modes);
-    header.append(layouts, modes); const close = button(() => translate('viewer.closeEsc'), () => dialog.close(), header);
+    header.append(layouts, modes);
+    const favoriteButton = setFavorite ? button(null, toggleFavorite, header, 'sbv-favorite') : null;
+    const close = button(() => translate('viewer.closeEsc'), () => dialog.close(), header);
     const stage = node('div', 'sbv-stage'), sharedHost = node('div', 'sbv-shared-player'); sharedHost.hidden = true;
     const exitExpanded = button(() => translate('player.exitFullscreen'), toggleExpanded, dialog, 'sbv-exit-expanded');
     exitExpanded.hidden = true;
+    const expandedFavoriteButton = setFavorite ? button(null, toggleFavorite, dialog, 'sbv-favorite sbv-favorite-expanded') : null;
+    const favoriteError = setFavorite ? node('p', 'sbv-favorite-error') : null;
+    if (favoriteError) { favoriteError.setAttribute('role', 'alert'); favoriteError.hidden = true; dialog.append(favoriteError); }
     const status = node('p', 'sbv-status'); status.setAttribute('role', 'status');
     const footer = node('footer', 'sbv-footer'), count = node('span', 'sbv-count');
     const previous = button(() => translate('viewer.previous'), () => navigate(-1), footer);
@@ -58,11 +63,47 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
     const auto = option(() => translate('viewer.autoNext'), 'auto'), shuffle = option(() => translate('viewer.shuffle'), 'shuffle'), repeat = option(() => translate('viewer.repeatAlbum'), 'repeat');
     dialog.append(header, stage, sharedHost, status, footer); doc.body.append(dialog); doc.body.style.overflow = 'hidden';
     let destroyed = false, panes = [], active, group = null, savedSeparate = null, picker = null, expanded = false;
+    const favoriteOverrides = new Map();
+    let favoritePending = false, favoriteFailure = null;
     const imagePreload = createViewerImagePreload({ getFile, contentURL, previewURL, thumbnailURL });
     const freshState = () => ({ zoom: 1, x: .5, y: .5 });
     const resource = () => group || active;
     const views = r => r === group ? panes : [r];
     const valid = (r, serial) => !destroyed && !r.dead && r.serial === serial;
+    const favoritePhoto = () => setFavorite && resource()?.file?.kind === 'image' ? resource().file : null;
+    const isFavorite = file => favoriteOverrides.get(file.id) ?? Boolean(file.isFavorite);
+    function renderFavorite() {
+        if (!favoriteButton) return;
+        const file = favoritePhoto();
+        const starred = Boolean(file && isFavorite(file));
+        const label = () => translate(starred ? 'gallery.favorite.remove' : 'gallery.favorite.add');
+        for (const control of [favoriteButton, expandedFavoriteButton]) {
+            control.hidden = !file || expanded !== (control === expandedFavoriteButton);
+            control.textContent = starred ? '★' : '☆';
+            control.setAttribute('aria-pressed', String(starred));
+            control.setAttribute('aria-disabled', String(favoritePending));
+            control.setAttribute('aria-keyshortcuts', shortcutAria(shortcutKeys('gallery.favorite')));
+            bindAttribute(control, 'aria-label', label);
+            bindAttribute(control, 'title', label);
+        }
+        favoriteError.hidden = !file || favoriteFailure?.fileId !== file.id;
+        favoriteError.textContent = favoriteError.hidden ? '' : favoriteFailure.message;
+    }
+    async function toggleFavorite() {
+        const file = favoritePhoto();
+        if (!file || favoritePending || destroyed) return;
+        const nextFavorite = !isFavorite(file);
+        favoritePending = true; favoriteFailure = null; renderFavorite();
+        try {
+            await setFavorite(file, nextFavorite);
+            favoriteOverrides.set(file.id, nextFavorite);
+        } catch (error) {
+            favoriteFailure = { fileId: file.id, message: error?.message || translate('common.couldNotConfirmTheServerResponse') };
+        } finally {
+            favoritePending = false;
+            if (!destroyed) renderFavorite();
+        }
+    }
     function updateImagePreload() {
         const r = resource();
         const queue = r?.pendingSequence ? undefined : r?.queue;
@@ -89,6 +130,7 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
         const r = resource(), queue = r?.queue;
         header.hidden = status.hidden = footer.hidden = expanded;
         exitExpanded.hidden = !expanded || Boolean(r?.player);
+        renderFavorite();
         previous.disabled = !queue?.hasPrevious || r?.loading; next.disabled = !(queue?.count > 1) || r?.loading;
         auto.disabled = shuffle.disabled = repeat.disabled = !queue?.count || r?.loading;
         auto.checked = Boolean(r?.auto); shuffle.checked = Boolean(r?.shuffle); repeat.checked = Boolean(r?.repeat);
@@ -374,6 +416,10 @@ export function mountMediaViewer({ mediaId, fileId, getSequence, getFile, conten
             if (item.id === 'viewer.previous' || item.id === 'viewer.next') navigate(item.id === 'viewer.previous' ? -1 : 1);
             else zoom(active, item.id === 'viewer.zoomIn' ? 1 : item.id === 'viewer.zoomOut' ? -1 : 0);
             return;
+        }
+        if (favoritePhoto() && matchShortcut(event, 'gallery')?.id === 'gallery.favorite') {
+            event.preventDefault(); event.stopImmediatePropagation();
+            void toggleFavorite(); return;
         }
         const mediaKey = matchShortcut(event, 'player');
         if (!mediaKey || mediaKey.id === 'player.play' && event.target.closest?.('button')) return;
