@@ -1,20 +1,67 @@
-import { useEffect, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 
 const LOAD_MORE_DISTANCE = 20
+const RAPID_SCROLL_COUNT = 3
+const RAPID_SCROLL_WINDOW_MS = 250
+
+function isRapidScroll(times: readonly number[], now: number) {
+    return times.length === RAPID_SCROLL_COUNT && now - times[0] <= RAPID_SCROLL_WINDOW_MS
+}
 
 interface InfiniteScrollOptions {
     rootRef: RefObject<HTMLElement | null>
     targetRef: RefObject<HTMLElement | null>
     enabled: boolean
     onLoadMore: () => Promise<unknown>
+    preservePosition?: { listKey: string; items: readonly unknown[] }
 }
 
 export function useInfiniteScroll({
     rootRef,
     targetRef,
     enabled,
-    onLoadMore
+    onLoadMore,
+    preservePosition
 }: InfiniteScrollOptions): void {
+    const listKey = preservePosition?.listKey, items = preservePosition?.items
+    const downwardWheels = useRef<number[]>([])
+    const pendingPosition = useRef<{ root: HTMLElement; items: readonly unknown[]; top: number; rapid: boolean } | null>(null)
+
+    // Keep tracking the gesture while loading disables the observer.
+    useLayoutEffect(() => {
+        const root = rootRef.current
+        if (listKey === undefined || !root) return
+
+        const trackWheel = (event: WheelEvent) => {
+            if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
+            const times = downwardWheels.current
+            if (event.deltaY < 0) times.length = 0
+            if (event.deltaY <= 0) return
+
+            const now = performance.now()
+            times.push(now)
+            if (times.length > RAPID_SCROLL_COUNT) times.shift()
+            const request = pendingPosition.current
+            if (request && isRapidScroll(times, now)) request.rapid = true
+        }
+        root.addEventListener('wheel', trackWheel, { passive: true })
+        return () => {
+            root.removeEventListener('wheel', trackWheel)
+            downwardWheels.current.length = 0
+            pendingPosition.current = null
+        }
+    }, [rootRef, listKey, onLoadMore])
+
+    useLayoutEffect(() => {
+        const request = pendingPosition.current
+        if (!request || !items || items === request.items) return
+
+        pendingPosition.current = null
+        if (items.length > request.items.length && !request.rapid && rootRef.current === request.root) {
+            request.root.scrollTop = request.top
+        }
+    }, [rootRef, items])
+
     useEffect(() => {
         const root = rootRef.current
         const target = targetRef.current
@@ -23,16 +70,24 @@ export function useInfiniteScroll({
 
         let active = true, pending = false
         const loadAtBottom = (): void => {
-            if (!active || pending || root.clientHeight <= 0 ||
+            if (!active || pending || pendingPosition.current || root.clientHeight <= 0 ||
                 root.scrollHeight - root.scrollTop - root.clientHeight > LOAD_MORE_DISTANCE) return
 
             pending = true
+            const request = items ? {
+                root,
+                items,
+                top: root.scrollTop,
+                rapid: isRapidScroll(downwardWheels.current, performance.now())
+            } : null
+            pendingPosition.current = request
+            const finish = (loaded: unknown) => {
+                pending = false
+                if (loaded !== true && pendingPosition.current === request) pendingPosition.current = null
+            }
             // The caller owns loading/error state; prevent scroll and observer
             // notifications from submitting the same page while it is pending.
-            void onLoadMore().then(
-                () => { pending = false },
-                () => { pending = false }
-            )
+            void onLoadMore().then(finish, () => finish(false))
         }
 
         const observer = new IntersectionObserver(
@@ -58,5 +113,5 @@ export function useInfiniteScroll({
             observer.disconnect()
             root.removeEventListener('scroll', loadAtBottom)
         }
-    }, [rootRef, targetRef, enabled, onLoadMore])
+    }, [rootRef, targetRef, enabled, onLoadMore, listKey, items])
 }

@@ -88,6 +88,7 @@ export function GalleryCard({ media, previewPath, resolveUrl, selected, active, 
     useLanguage()
     const [hover, setHover] = useState<{ anchor: HTMLButtonElement; visible: boolean } | null>(null)
     const dismissThumbnail = useCallback(() => setHover(null), [])
+    useLayoutEffect(dismissThumbnail, [details, dismissThumbnail])
     const title = media.galleryFile?.title || media.title
     const filename = (media.galleryFile?.relativePath || media.galleryFile?.filepath || '').split(/[\\/]/).pop() ?? ''
     const extensionIndex = filename.lastIndexOf('.')
@@ -108,7 +109,7 @@ export function GalleryCard({ media, previewPath, resolveUrl, selected, active, 
     return <article data-gallery-details={details || undefined} data-album-id={media.id} data-selection-key={selectionKey} data-selected={selected || undefined} data-detail-trigger
         draggable={onAlbumDragStart ? draggable : undefined} data-album-draggable={draggable || undefined}
         onPointerEnter={event => {
-            if (event.pointerType === 'mouse' && !event.buttons && !details && !viewDisabled) {
+            if (event.pointerType === 'mouse' && !event.buttons && !viewDisabled) {
                 const anchor = event.currentTarget.querySelector<HTMLButtonElement>('[data-card-focus]')
                 if (anchor) setHover({ anchor, visible: true })
             }
@@ -161,7 +162,6 @@ export function GalleryCard({ media, previewPath, resolveUrl, selected, active, 
             <MediaPreview draggable={false} path={previewPath} resolveUrl={resolveUrl} title={media.title} className="aspect-video w-full bg-[var(--bg-active)] object-contain"
                 fallback={isAudio ? <div className="flex aspect-video w-full items-center justify-center bg-[var(--bg-active)] text-[var(--text-muted)]" aria-label={translate('media.audio')}><Music2 className="size-12" aria-hidden="true" /></div> : undefined} />
         </button>
-        {hover && previewPath && !viewDisabled && !albumDropActive && <FloatingThumbnail anchor={hover.anchor} visible={hover.visible} onDismiss={dismissThumbnail} />}
         <div className="space-y-1 p-3">
             <h2 className="truncate font-medium"><button type="button" data-card-select aria-label={title + translate("gallery.suffix.details")} disabled={onSelect ? viewDisabled : disabled} onClick={event => { if (!onSelect || event.detail === 0 && !event.ctrlKey && !event.shiftKey && !event.metaKey) onDetails(); else if (event.detail < 2) onSelect(event) }}
                 className="block w-full truncate text-left hover:underline focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]">{media.galleryFile ? media.galleryFile.title || media.galleryFile.relativePath || translate("gallery.file", { fileId: (media.galleryFileOffset ?? 0) + 1 }) : media.title}</button></h2>
@@ -180,5 +180,6 @@ export function GalleryCard({ media, previewPath, resolveUrl, selected, active, 
         </div>
         {children}
         </>}
+        {hover && previewPath && !viewDisabled && !albumDropActive && <FloatingThumbnail anchor={hover.anchor} visible={hover.visible} onDismiss={dismissThumbnail} />}
     </article>
 }

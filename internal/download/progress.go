@@ -62,6 +62,10 @@ func (t *transferTracker) beginFile(index, count int) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.resetFileLocked(index, count)
+}
+
+func (t *transferTracker) resetFileLocked(index, count int) {
 	t.view = TransferProgress{FileIndex: index, FileCount: count}
 	t.streams = make(map[string]transferSample)
 	t.seen = false
@@ -69,6 +73,14 @@ func (t *transferTracker) beginFile(index, count int) {
 
 func (t *transferTracker) output(output engine.Output) bool {
 	line := strings.TrimSpace(output.Text)
+	if output.Engine == "yt-dlp" && output.Stream == "system" && line == engine.YtdlpTransferReset {
+		if t != nil {
+			t.mu.Lock()
+			t.resetFileLocked(t.view.FileIndex, t.view.FileCount)
+			t.mu.Unlock()
+		}
+		return true
+	}
 	if !strings.HasPrefix(line, transferPrefix) {
 		return false
 	}

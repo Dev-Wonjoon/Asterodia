@@ -32,7 +32,7 @@ export function GalleryDetailCells({ media, previewPath, resolveUrl, onClick, ch
     const cell = 'min-w-0 truncate px-3 text-xs text-[var(--text-muted)]'
     return <>
         <button type="button" data-card-select data-card-focus disabled={disabled} aria-label={title} onClick={onClick} className="flex h-full min-w-0 items-center gap-3 pl-9 pr-3 text-left text-sm focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]">
-            <MediaPreview draggable={false} path={previewPath} resolveUrl={resolveUrl} title={title} className="size-10 shrink-0 rounded object-cover" />
+            <MediaPreview draggable={false} path={previewPath} resolveUrl={resolveUrl} title={title} className="size-10 shrink-0 rounded object-contain" />
             <span className="truncate" title={[title, `${translate('gallery.column.size')}: ${bytes(media.byteSize)}`, `${translate('gallery.order.registered')}: ${registered}`, `${translate('gallery.order.fileCreated')}: ${fileCreated}`, `${translate('gallery.order.platform')}: ${platforms.join(', ') || '—'}`, `${translate('gallery.order.tag')}: ${tags.join(', ') || '—'}`].join('\n')}>{title}</span>
         </button>
         <span data-gallery-column="kind" className={cell} title={type}>{type}</span>
