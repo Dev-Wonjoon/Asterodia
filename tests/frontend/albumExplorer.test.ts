@@ -7,11 +7,11 @@ import { readExplorerPreferences } from '@renderer/features/gallery/useAlbumExpl
 import { cleanupReact, clickButton, deferred, mount } from './reactHarness'
 import { resetShortcuts, setShortcut } from '../../internal/webserver/web/shortcuts.js'
 
-const api = vi.hoisted(() => ({ getContentFilters: vi.fn(), media: { get: vi.fn(), bulkEdit: vi.fn(), exploreAlbum: vi.fn(), saveAlbum: vi.fn(), list: vi.fn(), suggest: vi.fn(), searchSuggest: vi.fn() } }))
+const api = vi.hoisted(() => ({ getContentFilters: vi.fn(), media: { get: vi.fn(), edit: vi.fn(), bulkEdit: vi.fn(), exploreAlbum: vi.fn(), saveAlbum: vi.fn(), list: vi.fn(), suggest: vi.fn(), searchSuggest: vi.fn() } }))
 vi.mock('@renderer/shared/api', () => ({ getApi: () => api }))
 vi.mock('@renderer/features/gallery/MediaViewer', () => ({ MediaViewer: ({ mediaId, fileId, onClose }: any) => h('div', { role: 'dialog', 'aria-label': `감상 ${mediaId}/${fileId}` }, h('button', { onClick: onClose }, '감상 닫기')) }))
 const album = (id: number) => ({ id, title: id === 1 ? '여행' : id === 2 ? '제주' : '제주 안쪽', revision: 5, createdAt: 1000, fileCount: 1, isUserAlbum: true, parentId: id === 1 ? null : id - 1 })
-const file = (id: number, albumId = 1, title = '파일 ' + id) => ({ kind: 'file', albumId, title, file: { id, mediaId: 50, title, filepath: '/test/' + id, kind: 'image', filesize: id * 100, duration: null, createdAt: 1000, thumbnailPath: null } })
+const file = (id: number, albumId = 1, title = '파일 ' + id) => ({ kind: 'file', albumId, title, file: { id, mediaId: 50, title, filepath: '/test/' + id, kind: 'image', filesize: id * 100, duration: null, createdAt: 1000, thumbnailPath: null, isFavorite: false } })
 const child = (id: number) => ({ kind: 'album', album: album(id) })
 const page = (id: number, data = id === 1 ? [child(2), file(10)] : id === 2 ? [child(3), file(20, 2)] : [], extra: any = {}) => ({ album: album(id), breadcrumbs: Array.from({ length: id }, (_, i) => ({ id: i + 1, title: album(i + 1).title })), data, total: data.length, hasNextPage: false, offset: 0, ...extra })
 const onClose = vi.fn(), onChanged = vi.fn()
@@ -29,7 +29,7 @@ beforeEach(() => {
     api.media.saveAlbum.mockResolvedValue({ ok: true, data: album(1) })
 })
 afterEach(async () => { await cleanupReact(); setShowHidden(false); vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); resetShortcuts() })
-const render = () => mount(h(AlbumExplorer, { mediaId: 1, onClose, onChanged }))
+const render = () => mount(h(AlbumExplorer, { mediaId: 1, fileFavorites: true, onClose, onChanged }))
 async function input(label: string, value: string, enter = false) {
     const node = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
     await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(node, value); node.dispatchEvent(new Event('input', { bubbles: true })) })
@@ -227,20 +227,30 @@ it('closes the dropdown on outside clicks and before starting an album action', 
 })
 
 for (const mode of ['icons', 'list', 'details']) it(`toggles favorites from a focused album file in ${mode} view`, async () => {
+    const entry = file(10)
+    api.media.exploreAlbum.mockImplementation(async () => ({ ok: true, data: page(1, [entry]) }))
+    api.media.edit.mockImplementation(async ({ isFavorite }) => {
+        entry.file.isFavorite = isFavorite
+        return { ok: true, data: album(50) }
+    })
     await render()
     if (mode !== 'icons') await change('보기', mode)
     if (document.querySelector('[role="dialog"][aria-label="탐색기 메뉴"]')) await clickButton('탐색기 메뉴')
     const row = document.querySelector<HTMLElement>('[data-explorer-key="file:10"]')!
     await act(async () => { row.focus(); row.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, cancelable: true })) })
-    expect(api.media.bulkEdit).toHaveBeenCalledExactlyOnceWith({ selection: [{ mediaId: 50, revision: 5 }], isFavorite: true })
+    expect(api.media.edit).toHaveBeenCalledExactlyOnceWith({ mediaId: 50, expectedRevision: 5, favoriteFileId: 10, isFavorite: true })
+    expect(api.media.bulkEdit).not.toHaveBeenCalled()
     expect(onChanged).toHaveBeenCalledOnce()
     expect((document.activeElement as HTMLElement).dataset.explorerKey).toBe('file:10')
-    api.media.get.mockResolvedValue({ ok: true, data: { ...album(50), isFavorite: true } })
-    await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, cancelable: true })))
-    expect(api.media.bulkEdit).toHaveBeenLastCalledWith({ selection: [{ mediaId: 50, revision: 5 }], isFavorite: false })
+    const star = document.querySelector<HTMLButtonElement>('[data-explorer-key="file:10"] button[aria-pressed]')!
+    expect(star.getAttribute('aria-pressed')).toBe('true')
+    await act(async () => star.click())
+    expect(api.media.edit).toHaveBeenLastCalledWith({ mediaId: 50, expectedRevision: 5, favoriteFileId: 10, isFavorite: false })
+    expect(star.getAttribute('aria-pressed')).toBe('false')
+    expect(document.querySelector('[aria-label="감상 1/10"]')).toBeNull()
     const checkbox = document.querySelector<HTMLInputElement>('[data-explorer-key="file:10"] input')!
     await act(async () => { checkbox.focus(); checkbox.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, cancelable: true })) })
-    expect(api.media.bulkEdit).toHaveBeenLastCalledWith({ selection: [{ mediaId: 50, revision: 5 }], isFavorite: false })
+    expect(api.media.edit).toHaveBeenLastCalledWith({ mediaId: 50, expectedRevision: 5, favoriteFileId: 10, isFavorite: true })
 })
 
 it('uses the configured tag shortcut, applies once per owner and protects text input and modal focus', async () => {

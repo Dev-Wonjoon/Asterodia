@@ -276,16 +276,32 @@ export const GalleryPage = ({
     async function editDetail(mediaId: number, field: 'title' | 'tags'): Promise<void> {
         if (await selectDetail(mediaId)) setEditFocus({ mediaId, field, sequence: ++editSequence.current })
     }
-    function toggleFavorite(mediaId: number): void {
+    async function toggleFavorite(row: MediaSummaryDto, value?: boolean): Promise<boolean> {
         const current = store.getSnapshot()
-        if (current.busy || current.needsRefresh || dirtyRef.current) return
-        const media = current.list.page.data.find((item) => item.id === mediaId)
-        if (!media) return
-        void store.edit({
-            mediaId,
+        if (current.busy || current.needsRefresh || dirtyRef.current) return false
+        const media = current.list.page.data.find(item => gallerySelectionKey(item) === gallerySelectionKey(row))
+        if (!media) return false
+        return store.edit({
+            mediaId: media.id,
             expectedRevision: media.revision,
-            isFavorite: !media.isFavorite
+            isFavorite: value ?? !(media.galleryFile ? media.galleryFile.isFavorite : media.isFavorite),
+            ...(media.galleryFile ? { favoriteFileId: media.galleryFile.id } : {})
         })
+    }
+    async function toggleSelectionFavorites(): Promise<void> {
+        if (!pointerSelection.entries.size) {
+            const item = focusedMedia()
+            if (item) await toggleFavorite(item)
+            return
+        }
+        const selected = list.page.data.filter(item => pointerSelection.entries.has(gallerySelectionKey(item)))
+        const isFavorite = selected.some(item => !(item.galleryFile ? item.galleryFile.isFavorite : item.isFavorite))
+            || selection.some(item => !list.page.data.find(row => row.id === item.mediaId)?.isFavorite)
+        if (selection.length) await bulk.run(isFavorite ? 'favorite' : 'unfavorite')
+        const files = new Map(selected.flatMap(item => item.galleryFile ? [[item.galleryFile.id, item] as const] : []))
+        for (const item of files.values()) {
+            if (Boolean(item.galleryFile?.isFavorite) !== isFavorite && !await toggleFavorite(item, isFavorite)) return
+        }
     }
     function togglePin(media: MediaSummaryDto): void {
         const current = store.getSnapshot()
@@ -375,8 +391,8 @@ export const GalleryPage = ({
         if (event?.shiftKey) pointerSelection.select(target, { ctrlKey: false, metaKey: false, shiftKey: true })
     }
     const cardEnabled = () => !pageDisabled && !viewer && Boolean(focusedMedia())
-    const metadataActionEnabled = () => !pageDisabled && !viewer && !pointerSelection.dragging && !pointerSelection.albumDrag && !tagCommand
-        && (selection.length > 0 || Boolean(focusedMedia()))
+    const metadataActionEnabled = (includeFiles = false) => !pageDisabled && !viewer && !pointerSelection.dragging && !pointerSelection.albumDrag && !tagCommand
+        && (selection.length > 0 || (includeFiles && albumFileIds.length > 0) || Boolean(focusedMedia()))
     useShortcutCommands('gallery', {
         'gallery.import': { enabled: () => !favoritesOnly && !toolbarDisabled && !importBusy && !viewer, run: () => importControls.current?.choose() },
         'gallery.refresh': { enabled: () => !toolbarDisabled && !viewer, run: () => { clearSelection(); void store.refresh() } },
@@ -388,10 +404,7 @@ export const GalleryPage = ({
         'gallery.view': { enabled: cardEnabled, run: () => { const item = focusedMedia(); if (item) { if (item.galleryFile) setViewer({ mediaId: item.id, fileId: item.galleryFile.id }); else void openAlbum(item.id) } } },
         'gallery.details': { enabled: cardEnabled, run: () => { const item = focusedMedia(); if (item) resultNavigation.open(item) } },
         'gallery.menu': { enabled: cardEnabled, run: () => { const item = focusedMedia(); if (item) [...pointerSelection.gridRef.current?.querySelectorAll<HTMLElement>('[data-selection-key]') ?? []].find(card => card.dataset.selectionKey === gallerySelectionKey(item))?.querySelector<HTMLButtonElement>('[data-card-menu]')?.click() } },
-        'gallery.favorite': { enabled: () => metadataActionEnabled() && (selection.length > 0 || !focusedMedia()?.galleryFile), run: () => {
-            if (selection.length) void bulk.run(selection.some(target => !list.page.data.find(item => item.id === target.mediaId)?.isFavorite) ? 'favorite' : 'unfavorite')
-            else { const item = focusedMedia(); if (item && !item.galleryFile) toggleFavorite(item.id) }
-        } },
+        'gallery.favorite': { enabled: () => metadataActionEnabled(true), run: () => { void toggleSelectionFavorites() } },
         'gallery.tags': { enabled: metadataActionEnabled, run: () => { if (selection.length) setTagCommand('addTags'); else { const item = focusedMedia(); if (item) void editDetail(item.id, 'tags') } } },
         'gallery.createAlbum': { enabled: () => !toolbarDisabled && !viewer, run: () => albumControls.current?.create() },
         'gallery.addToAlbum': { enabled: () => !toolbarDisabled && !viewer && (selection.length + albumFileIds.length > 0 || Boolean(focusedMedia()?.fileCount)), run: () => {
@@ -417,8 +430,8 @@ export const GalleryPage = ({
         if (target.closest('[data-action-boundary]')) return false
         if (target === listScrollRef.current) {
             const command = matchShortcut(event, 'gallery')?.id
-            if (command === 'gallery.unregister') return pointerSelection.entries.size > 0
-            if (command === 'gallery.favorite' || command === 'gallery.tags') return selection.length > 0
+            if (command === 'gallery.unregister' || command === 'gallery.favorite') return pointerSelection.entries.size > 0
+            if (command === 'gallery.tags') return selection.length > 0
         }
         return event.ctrlKey || event.altKey || event.metaKey
     })
@@ -554,7 +567,7 @@ export const GalleryPage = ({
 
     return (
         <>
-        {explorerId !== null && <AlbumExplorer mediaId={explorerId} initialFilter={filter} onClose={() => setExplorerId(null)} onChanged={() => { void store.refresh() }} />}
+        {explorerId !== null && <AlbumExplorer fileFavorites mediaId={explorerId} initialFilter={filter} onClose={() => setExplorerId(null)} onChanged={() => { void store.refresh() }} />}
         {duplicatesOpen && <DuplicateMediaView showHidden={contentVisibility?.showHidden ?? false} busy={duplicatesBusy} onBusyChange={setDuplicatesBusy}
             onClose={() => setDuplicatesOpen(false)} onChanged={() => { clearSelection(); void store.refresh() }} />}
         <div hidden={libraryViewOpen} inert={libraryViewOpen} className="h-full">
@@ -728,7 +741,7 @@ export const GalleryPage = ({
                                     }} />}
                                 </>}
                                 title={media.galleryFile?.title || media.title}
-                                isFavorite={media.isFavorite}
+                                isFavorite={media.galleryFile ? Boolean(media.galleryFile.isFavorite) : media.isFavorite}
                                 isPinned={media.isPinned}
                                 onTogglePin={() => togglePin(media)}
                                 disabled={disabled || moveBusy}
@@ -738,7 +751,7 @@ export const GalleryPage = ({
                                         ? translate("gallery.saveTitleAndTagEditsBeforeChangingFavorites")
                                         : undefined
                                 }
-                                onToggleFavorite={() => toggleFavorite(media.id)}
+                                onToggleFavorite={() => { void toggleFavorite(media) }}
                                 onOpenFolder={() => void openCardFolder(media)}
                                 onView={media.fileCount > 0 ? () => setViewer({ mediaId: media.id, fileId: media.galleryFile?.id }) : undefined}
                                 onDetails={() => resultNavigation.open(media)}

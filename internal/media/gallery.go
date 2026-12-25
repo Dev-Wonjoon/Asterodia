@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/Dev-Wonjoon/Asterodia/internal/api"
 )
@@ -68,9 +69,15 @@ func listGallery(ctx context.Context, q queryer, req ListRequest, where string, 
 			seen[id] = true
 		}
 	}
+	var fileFavorites bool
+	if req.FavoritesOnly && req.GalleryView != "albums" {
+		if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM file_favorite)").Scan(&fileFavorites); err != nil {
+			return failure(err)
+		}
+	}
 	// Collapsed explorer cards have one slot each. Avoid computing weighted
 	// positions and file counts for the entire library in this common view.
-	if req.AlbumCards && len(ids) == 0 && req.AnchorMediaID == 0 && req.GalleryView != "files" {
+	if !fileFavorites && req.AlbumCards && len(ids) == 0 && req.AnchorMediaID == 0 && req.GalleryView != "files" {
 		var filePins bool
 		if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM gallery_pin WHERE file_id IS NOT NULL)").Scan(&filePins); err != nil {
 			return failure(err)
@@ -141,6 +148,28 @@ func listGallery(ctx context.Context, q queryer, req ListRequest, where string, 
 	if req.GalleryView != "files" && (req.Sort == "" || req.Sort == "registered") {
 		registeredAt = albumRegisteredSQL
 	}
+	fileFavoriteCTE, fileFavoriteRows, excludeFavoriteFiles := "", "", ""
+	var favoriteArgs []any
+	if fileFavorites {
+		fileFilter := ListRequest{Filter: req.Filter}
+		fileFilter.Filter.Keyword = ""
+		fileWhere, values, err := filterSQL(fileFilter)
+		if err != nil {
+			return failure(err)
+		}
+		fileWhere = strings.Replace(fileWhere, uncollectedSourceSQL, "1=1", 1)
+		favoriteArgs = values
+		fileFavoriteCTE = `favoriteFiles AS MATERIALIZED (
+          SELECT f.id AS fileId,f.media_id AS id,f.created_at AS registeredAt,p.created_at AS pinnedAt
+          FROM file_favorite ff JOIN media_file f ON f.id=ff.file_id JOIN media m ON m.id=f.media_id
+          LEFT JOIN gallery_pin p ON p.file_id=f.id WHERE ` + fileWhere + searchWhere + `
+        ), `
+		fileFavoriteRows = `UNION ALL SELECT id,registeredAt,0,pinnedAt,fileId,1,1,0 FROM favoriteFiles`
+		excludeFavoriteFiles = " AND NOT EXISTS(SELECT 1 FROM favoriteFiles WHERE fileId=f.id)"
+		if req.Sort == "" {
+			req.Sort, req.Descending = "registered", true
+		}
+	}
 	cte := fmt.Sprintf(`WITH %scandidates AS MATERIALIZED (
         SELECT m.id,%s AS registeredAt,(SELECT created_at FROM gallery_pin WHERE media_id=m.id) AS pinnedAt,
           EXISTS(SELECT 1 FROM user_album WHERE media_id=m.id) AS userAlbum,
@@ -154,7 +183,7 @@ func listGallery(ctx context.Context, q queryer, req ListRequest, where string, 
           ((SELECT count(*) FROM media_file f WHERE f.media_id=m.id%s)+
            (SELECT count(*) FROM user_album_file a JOIN media_file f ON f.id=a.file_id WHERE a.album_id=m.id%s)) AS remainingFiles
         FROM media m WHERE %s
-    ), pinnedFiles AS (
+    ), %spinnedFiles AS (
         SELECT f.id AS fileId,p.created_at AS pinnedAt,
           coalesce((SELECT id FROM candidates WHERE id=f.media_id),
             (SELECT min(c.id) FROM candidates c JOIN user_album_file a ON a.album_id=c.id WHERE a.file_id=f.id)) AS id
@@ -168,13 +197,15 @@ func listGallery(ctx context.Context, q queryer, req ListRequest, where string, 
         UNION ALL
         SELECT c.id,c.registeredAt,c.userAlbum,p.pinnedAt,p.fileId,1,1,0
         FROM pinnedFiles p JOIN candidates c ON c.id=p.id
+        %s
     ), positioned AS (
         SELECT id,fileId,slots,userAlbum,expanded,canCollapse,pinnedAt IS NOT NULL AS pinned,coalesce(sum(slots) OVER (ORDER BY pinnedAt IS NOT NULL DESC,pinnedAt DESC,registeredAt DESC,id DESC,fileId DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS first
         FROM albums
-    ) `, searchCTE, registeredAt, availableFiles, visibleWhere, unpinnedWhere, visibleWhere, unpinnedWhere, unpinnedWhere, unpinnedWhere, where, pinEnabled+searchWhere, forced, expandedSlots, emptyExpansion, forced, forced, viewWhere)
+    ) `, searchCTE, registeredAt, availableFiles, visibleWhere, unpinnedWhere, visibleWhere, unpinnedWhere, unpinnedWhere, unpinnedWhere, where, fileFavoriteCTE, pinEnabled+searchWhere+excludeFavoriteFiles, forced, expandedSlots, emptyExpansion, forced, forced, viewWhere, fileFavoriteRows)
 	params = append(append(params, string(raw)), args...)
+	params = append(params, favoriteArgs...)
 	if req.Sort != "" {
-		return listSortedGallery(ctx, q, req, cte, params, limit)
+		return listSortedGallery(ctx, q, req, cte, params, limit, excludeFavoriteFiles)
 	}
 	window, err := readGalleryWindow(ctx, q, req, limit, cte+"SELECT coalesce(sum(slots),0) FROM albums", params)
 	if err != nil {

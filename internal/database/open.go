@@ -31,7 +31,8 @@ var schemaV12SQL = schemaV11SQL + galleryPinDDL
 var schemaV13SQL = schemaV12SQL + albumHierarchyDDL
 var schemaV14SQL = schemaV13SQL + instagramProfileAlbumDDL
 var schemaV15SQL = schemaV14SQL + manualPlatformDDL()
-var schemaSQL = schemaV15SQL + fileMetadataDDL
+var schemaV16SQL = schemaV15SQL + fileMetadataDDL
+var schemaSQL = schemaV16SQL + fileFavoriteDDL
 
 func Open(ctx context.Context, filename string) (*sql.DB, error) {
 	return OpenWithOptions(ctx, filename, MigrationOptions{BackupDirectory: filepath.Join(filepath.Dir(filename), "backups")})

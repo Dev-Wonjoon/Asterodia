@@ -46,7 +46,7 @@ func summaries(ctx context.Context, q queryer, ids []int64) ([]Object, error) {
 		byID[id] = cover
 	}
 	for _, row := range rows {
-		for _, key := range []string{"isFavorite", "isPinned", "isUserAlbum", "isProfileAlbum"} {
+		for _, key := range []string{"isPinned", "isUserAlbum", "isProfileAlbum"} {
 			row[key] = row[key] == int64(1)
 		}
 		if row["isUserAlbum"] == true && row["albumCover"] != nil {
