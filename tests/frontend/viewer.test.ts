@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createViewerQueue } from '../../internal/webserver/web/viewer-queue.js'
 import { mountMediaViewer } from '../../internal/webserver/web/viewer.js'
+import { resetShortcuts, setShortcut } from '../../internal/webserver/web/shortcuts.js'
 import { deferred } from './reactHarness'
 
 let viewer: ReturnType<typeof mountMediaViewer> | undefined
@@ -10,7 +11,7 @@ beforeEach(() => {
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
 })
-afterEach(() => { viewer?.destroy(); viewer = undefined; document.body.replaceChildren(); document.body.style.overflow = ''; vi.restoreAllMocks(); vi.unstubAllGlobals() })
+afterEach(() => { viewer?.destroy(); viewer = undefined; document.body.replaceChildren(); document.body.style.overflow = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); resetShortcuts() })
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve() }
 const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('.sb-viewer button')].find(node => node.textContent === text)!
 const option = (text: string) => [...document.querySelectorAll<HTMLLabelElement>('.sbv-options label')].find(node => node.textContent === text)!.querySelector('input')!
@@ -20,6 +21,86 @@ function setup(ids = [1, 2, 3]) {
         contentURL: file => `/media/${file.id}`, previewURL: file => `/preview/${file.id}`, thumbnailURL: () => null })
     return getFile
 }
+const visibleStar = () => viewer!.dialog.querySelector<HTMLButtonElement>('.sbv-favorite:not([hidden])')
+const sendKey = (target: Element, key: string, options: KeyboardEventInit = {}) =>
+    !target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options }))
+
+function setupFavorites(setFavorite: (file: { id: number }, value: boolean) => Promise<void>) {
+    const files = [1, 2, 3].map(id => ({ id, kind: id === 3 ? 'video' : 'image', title: '파일 ' + id, isFavorite: id === 2 }))
+    viewer = mountMediaViewer({ mediaId: 9, getSequence: async () => ({ ids: [1, 2, 3] }),
+        getFile: async id => files.find(file => file.id === id), getAlbum: async () => ({ files: { data: files } }),
+        listMedia: async () => ({ data: [], hasNextPage: false }), setFavorite,
+        contentURL: file => '/media/' + file.id, previewURL: () => null, thumbnailURL: () => null })
+}
+
+it('toggles the current photo with the star and F in normal and fullscreen viewing', async () => {
+    const save = vi.fn(async () => {})
+    setupFavorites(save); await flush()
+    expect(visibleStar()?.getAttribute('aria-pressed')).toBe('false')
+    expect(visibleStar()?.getAttribute('aria-label')).toBe('즐겨찾기 추가')
+    expect(visibleStar()?.getAttribute('aria-keyshortcuts')).toBe('F')
+    visibleStar()!.click(); await flush()
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ id: 1 }), true)
+    expect(visibleStar()?.getAttribute('aria-pressed')).toBe('true')
+    button('전체화면').click(); await flush()
+    expect(visibleStar()?.classList.contains('sbv-favorite-expanded')).toBe(true)
+    expect(sendKey(viewer!.dialog, 'f')).toBe(true); await flush()
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ id: 1 }), false)
+    expect(visibleStar()?.getAttribute('aria-pressed')).toBe('false')
+    expect(viewer!.dialog.classList.contains('sbv-expanded')).toBe(true)
+    visibleStar()!.click(); await flush()
+    expect(visibleStar()?.getAttribute('aria-pressed')).toBe('true')
+    expect(sendKey(viewer!.dialog, 'ArrowRight')).toBe(true); await flush()
+    expect(visibleStar()?.getAttribute('aria-pressed')).toBe('true')
+    expect(sendKey(viewer!.dialog, 'ArrowRight')).toBe(true); await flush()
+    expect(visibleStar()).toBeNull()
+    expect(sendKey(viewer!.dialog, 'f')).toBe(true)
+    expect(viewer!.dialog.classList.contains('sbv-expanded')).toBe(false)
+    expect(save).toHaveBeenCalledTimes(3)
+})
+
+it('keeps each photo’s state during an in-flight save and leaves failed changes unapplied', async () => {
+    const pending = deferred<void>()
+    const save = vi.fn().mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error('저장 실패'))
+    setupFavorites(save); await flush()
+    expect(setShortcut('gallery.favorite', 'Alt+G')).toBeNull()
+    const press = () => sendKey(viewer!.dialog, 'g', { altKey: true })
+    const jumpInput = viewer!.dialog.querySelector('input[type=number]')!
+    expect(sendKey(jumpInput, 'g', { altKey: true })).toBe(false)
+    expect(sendKey(viewer!.dialog, 'g', { altKey: true, repeat: true })).toBe(false)
+    expect(press()).toBe(true)
+    expect(visibleStar()?.getAttribute('aria-disabled')).toBe('true')
+    expect(press()).toBe(true)
+    expect(save).toHaveBeenCalledOnce()
+    button('다음 →').click(); await flush()
+    expect(viewer!.currentFile?.id).toBe(2)
+    pending.resolve(); await flush()
+    expect(visibleStar()?.getAttribute('aria-pressed')).toBe('true')
+    expect(press()).toBe(true); await flush()
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ id: 2 }), false)
+    expect(visibleStar()?.getAttribute('aria-pressed')).toBe('true')
+    expect(viewer!.dialog.querySelector('[role=alert]:not([hidden])')?.textContent).toBe('저장 실패')
+    button('← 이전').click(); await flush()
+    expect(visibleStar()?.getAttribute('aria-pressed')).toBe('true')
+    expect(viewer!.dialog.querySelector('[role=alert]:not([hidden])')).toBeNull()
+})
+
+it('stars the photo in the active pane when viewing two photos side by side', async () => {
+    const save = vi.fn(async () => {})
+    setupFavorites(save); await flush()
+    button('2분할').click(); await flush()
+    const panes = viewer!.dialog.querySelectorAll('.sbv-pane')
+    panes[1].querySelector<HTMLButtonElement>('.sbv-choose')!.click(); await flush()
+    document.querySelector<HTMLButtonElement>('.sbv-picker [data-file-id="2"]')!.click(); await flush()
+    expect(visibleStar()?.getAttribute('aria-pressed')).toBe('true')
+    sendKey(panes[1].querySelector('.sbv-viewport')!, 'f'); await flush()
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ id: 2 }), false)
+    panes[0].querySelector<HTMLElement>('.sbv-viewport')!.focus()
+    visibleStar()!.click(); await flush()
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ id: 1 }), true)
+    expect(visibleStar()?.getAttribute('aria-pressed')).toBe('true')
+})
+
 it.each([false, true])('wraps previous from the first file to the last with repeat=%s', repeat => {
     const queue = createViewerQueue([1, 2, 3], 1)
     queue.setRepeat(repeat)
