@@ -60,9 +60,13 @@ func rawDB(t *testing.T, path string) *sql.DB {
 func execDB(t *testing.T, db *sql.DB, query string, args ...any) {
 	t.Helper()
 	// Historical fixtures start from latestDB, then remove newer schema features.
-	// Keep additive v15 objects out of fixtures representing shipped older versions.
 	if match := regexp.MustCompile(`(?i)PRAGMA\s+user_version\s*=\s*(\d+)`).FindStringSubmatch(query); len(match) > 0 {
 		version, _ := strconv.Atoi(match[1])
+		if version < 17 {
+			if _, err := db.Exec("DROP TABLE IF EXISTS file_favorite"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if version < 16 {
 			if _, err := db.Exec(`DROP TRIGGER IF EXISTS file_metadata_insert;DROP TRIGGER IF EXISTS file_metadata_update;DROP VIEW IF EXISTS gallery_file_membership;DROP TABLE IF EXISTS file_metadata;DROP INDEX IF EXISTS idx_media_title_order;`); err != nil {
 				t.Fatal(err)
