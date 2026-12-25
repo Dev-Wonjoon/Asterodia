@@ -242,6 +242,7 @@ export const GalleryPage = ({
         rootRef: listScrollRef,
         targetRef: sentinelRef,
         enabled: !pointerSelection.dragging && !pointerSelection.albumDrag && !albumDropBusy && list.status === 'ready' && list.page.hasNextPage && !list.refreshing && !list.loadingMore && !list.error && !list.moreError && !state.busy && !bulk.busy && !moveBusy && !state.needsRefresh,
+        preservePosition: { listKey: filterKey, items: list.page.data },
         onLoadMore: store.loadMore
     })
 

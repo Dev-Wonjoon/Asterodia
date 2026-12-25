@@ -182,6 +182,29 @@ func selectYtdlpFormats(
 	}
 }
 
+func alternateYtdlpVideo(formats, selected []ytdlpDirectFormat, audio bool) []ytdlpDirectFormat {
+	video := selected[0]
+	if audio || video.Height <= 0 {
+		return nil
+	}
+	for i := len(formats) - 1; i >= 0; i-- {
+		candidate := formats[i]
+		if candidate.ID == video.ID || candidate.URL == video.URL || candidate.VideoCodec == "none" ||
+			candidate.Ext != video.Ext || candidate.AudioCodec != video.AudioCodec ||
+			candidate.Height != video.Height || candidate.Width != video.Width || candidate.FPS != video.FPS ||
+			candidate.DynamicRange != video.DynamicRange {
+			continue
+		}
+		if len(selected) == 2 && candidate.ID == selected[1].ID {
+			continue
+		}
+		alternate := append([]ytdlpDirectFormat(nil), selected...)
+		alternate[0] = candidate
+		return alternate
+	}
+	return nil
+}
+
 func (y *Ytdlp) DownloadSingle(
 	ctx context.Context,
 	target YtdlpTarget,
@@ -209,15 +232,8 @@ func (y *Ytdlp) DownloadSingle(
 			return "", err
 		}
 	}
-	extension := "mp4"
-	if audio {
-		extension = "mp3"
-		if !filepath.IsAbs(y.FFmpegLocation) {
-			return "", fmt.Errorf("오디오 추출에는 FFmpeg 절대 경로가 필요합니다")
-		}
-	}
-	if !audio && !advanced && output.Extension == "mkv" {
-		extension = "mkv"
+	if audio && !filepath.IsAbs(y.FFmpegLocation) {
+		return "", fmt.Errorf("오디오 추출에는 FFmpeg 절대 경로가 필요합니다")
 	}
 
 	if target.downloadInfo == "" {
@@ -236,6 +252,91 @@ func (y *Ytdlp) DownloadSingle(
 		return "", err
 	}
 
+	if !filepath.IsAbs(stageDir) {
+		return "", fmt.Errorf("작업 폴더는 절대 경로여야 합니다")
+	}
+	entries, err := os.ReadDir(stageDir)
+	if err != nil {
+		return "", fmt.Errorf("작업 폴더 읽기 실패: %w", err)
+	}
+	if len(entries) != 0 {
+		return "", fmt.Errorf("작업 폴더가 비어 있어야 합니다")
+	}
+
+	alternate := alternateYtdlpVideo(info.Formats, selected, audio)
+	if alternate == nil {
+		return y.downloadYtdlpSelection(ctx, target, stageDir, info, selected, selector, output, audio, advanced)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+
+	// Keep each attempt's partial streams inside a directory created for that attempt.
+	attempt := func(formats []ytdlpDirectFormat) (string, bool, error) {
+		dir, err := os.MkdirTemp(stageDir, "try-")
+		if err != nil {
+			return "", false, err
+		}
+		path, err := y.downloadYtdlpSelection(ctx, target, dir, info, formats, selector, output, audio, advanced)
+		if err != nil {
+			if errors.Is(err, ErrStopUnconfirmed) {
+				return "", false, err
+			}
+			if cleanupErr := os.RemoveAll(dir); cleanupErr != nil {
+				return "", false, errors.Join(err, fmt.Errorf("yt-dlp 임시 파일 정리 실패: %w", cleanupErr))
+			}
+			var forbidden ytdlpVideoForbidden
+			return "", errors.As(err, &forbidden), err
+		}
+		final := filepath.Join(stageDir, filepath.Base(path))
+		if err = os.Rename(path, final); err != nil {
+			return "", false, errors.Join(err, os.RemoveAll(dir))
+		}
+		if err = os.Remove(dir); err != nil {
+			return "", false, err
+		}
+		return final, false, nil
+	}
+
+	path, retry, err := attempt(selected)
+	if !retry {
+		return path, err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
+	if observe, ok := ctx.Value(outputKey{}).(func(Output)); ok && observe != nil {
+		observe(Output{Engine: "yt-dlp", Stream: "system", Text: YtdlpTransferReset})
+		observe(Output{Engine: "yt-dlp", Stream: "system", Text: fmt.Sprintf("영상 스트림 %s에서 HTTP 403 · 같은 화질 스트림 %s로 재시도", selected[0].ID, alternate[0].ID)})
+	}
+	path, _, retryErr := attempt(alternate)
+	if retryErr != nil {
+		return "", errors.Join(err, fmt.Errorf("같은 화질 스트림 재시도 실패: %w", retryErr))
+	}
+	return path, nil
+}
+
+type ytdlpVideoForbidden struct{ error }
+
+func (e ytdlpVideoForbidden) Unwrap() error { return e.error }
+
+var ytdlpHTTPForbidden = regexp.MustCompile(`(?im)^ERROR:[^\r\n]*\bHTTP Error 403\b`)
+
+func (y *Ytdlp) downloadYtdlpSelection(
+	ctx context.Context,
+	target YtdlpTarget,
+	stageDir string,
+	info ytdlpDownloadInfo,
+	selected []ytdlpDirectFormat,
+	selector string,
+	output FormatOptions,
+	audio, advanced bool,
+) (string, error) {
+	extension := "mp4"
+	if audio {
+		extension = "mp3"
+	} else if output.Extension == "mkv" {
+		extension = "mkv"
+	}
 	if advanced {
 		extension = selected[0].Ext
 		if len(selected) > 1 {
@@ -260,17 +361,6 @@ func (y *Ytdlp) DownloadSingle(
 		expectedFormatID += "+" + selected[1].ID
 	}
 
-	if !filepath.IsAbs(stageDir) {
-		return "", fmt.Errorf("작업 폴더는 절대 경로여야 합니다")
-	}
-	entries, err := os.ReadDir(stageDir)
-	if err != nil {
-		return "", fmt.Errorf("작업 폴더 읽기 실패: %w", err)
-	}
-	if len(entries) != 0 {
-		return "", fmt.Errorf("작업 폴더가 비어 있어야 합니다")
-	}
-
 	request := ProcessRequest{
 		Executable:   y.Executable,
 		Directory:    stageDir,
@@ -283,7 +373,7 @@ func (y *Ytdlp) DownloadSingle(
 			"--no-js-runtimes", "--no-remote-components",
 			"--encoding", "utf-8", "--abort-on-error",
 			"--no-simulate", "--no-quiet", "--progress", "--newline", "--progress-delta", "0.5",
-			"--progress-template", fmt.Sprintf(`download:__ASTERODIA_PROGRESS__:{"streams":%d,"formatId":%%(info.format_id)j,"download":%%(progress.{status,downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta})j}`, len(selected)),
+			"--progress-template", fmt.Sprintf(`download:%s{"streams":%d,"formatId":%%(info.format_id)j,"download":%%(progress.{status,downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta})j}`, ytdlpProgressPrefix, len(selected)),
 			"--abort-on-unavailable-fragments", "--fixup", "detect_or_warn",
 			"--downloader", "m3u8:native",
 			"--paths", "home:" + stageDir,
@@ -333,19 +423,38 @@ func (y *Ytdlp) DownloadSingle(
 	request.Arguments = append(request.Arguments, auth...)
 	request.Arguments = append(request.Arguments, "--load-info-json", "-")
 	var savedJSON string
+	videoPending := !audio
 	request.OnStdoutLine = func(line string) error {
 		if strings.HasPrefix(line, resultPrefix) {
 			savedJSON = strings.TrimPrefix(line, resultPrefix)
+		}
+		if progress, ok := strings.CutPrefix(line, ytdlpProgressPrefix); ok && videoPending {
+			var sample struct {
+				FormatID string `json:"formatId"`
+				Download struct {
+					Status string `json:"status"`
+				} `json:"download"`
+			}
+			if json.Unmarshal([]byte(progress), &sample) == nil &&
+				(sample.FormatID == selected[0].ID && sample.Download.Status == "finished" ||
+					merge && sample.FormatID == selected[1].ID) {
+				videoPending = false
+			}
 		}
 		return nil
 	}
 
 	result, err := y.runner.Run(ctx, request)
 	if err != nil {
+		downloadErr := fmt.Errorf("yt-dlp 다운로드 실패: %w", err)
 		if stderr := strings.TrimSpace(result.Stderr); stderr != "" {
-			return "", fmt.Errorf("yt-dlp 다운로드 실패: %w\n%s", err, stderr)
+			downloadErr = fmt.Errorf("%w\n%s", downloadErr, stderr)
+			if videoPending && result.ExitCode == 1 && ctx.Err() == nil && ytdlpHTTPForbidden.MatchString(stderr) &&
+				!errors.Is(err, ErrStopUnconfirmed) && !errors.Is(err, ErrOutputLimit) && !errors.Is(err, context.DeadlineExceeded) {
+				return "", ytdlpVideoForbidden{downloadErr}
+			}
 		}
-		return "", fmt.Errorf("yt-dlp 다운로드 실패: %w", err)
+		return "", downloadErr
 	}
 	if err = finishAuth(true); err != nil {
 		return "", err
@@ -378,7 +487,7 @@ func (y *Ytdlp) DownloadSingle(
 		return "", fmt.Errorf("저장 결과가 크기 0 초과의 일반 파일이어야 합니다")
 	}
 
-	entries, err = os.ReadDir(stageDir)
+	entries, err := os.ReadDir(stageDir)
 	if err != nil {
 		return "", fmt.Errorf("저장 결과 목록 확인 실패: %w", err)
 	}
@@ -407,6 +516,10 @@ func (y *Ytdlp) DownloadSingle(
 }
 
 const resultPrefix = "__ASTERODIA_RESULT__:"
+const ytdlpProgressPrefix = "__ASTERODIA_PROGRESS__:"
+
+// YtdlpTransferReset discards progress samples from a failed format attempt.
+const YtdlpTransferReset = "__ASTERODIA_TRANSFER_RESET__"
 
 type YtdlpTarget struct {
 	OwnerID      string   `json:"uploader_id"`
@@ -421,14 +534,17 @@ type YtdlpTarget struct {
 }
 
 type ytdlpDirectFormat struct {
-	raw        map[string]json.RawMessage
-	ID         string `json:"format_id"`
-	URL        string `json:"url"`
-	Protocol   string `json:"protocol"`
-	Ext        string `json:"ext"`
-	Height     int    `json:"height,omitempty"`
-	VideoCodec string `json:"vcodec,omitempty"`
-	AudioCodec string `json:"acodec,omitempty"`
+	raw          map[string]json.RawMessage
+	ID           string  `json:"format_id"`
+	URL          string  `json:"url"`
+	Protocol     string  `json:"protocol"`
+	Ext          string  `json:"ext"`
+	Height       int     `json:"height,omitempty"`
+	Width        int     `json:"width,omitempty"`
+	FPS          float64 `json:"fps,omitempty"`
+	DynamicRange string  `json:"dynamic_range,omitempty"`
+	VideoCodec   string  `json:"vcodec,omitempty"`
+	AudioCodec   string  `json:"acodec,omitempty"`
 	// The extractor can require a short delay before its signed URL is usable.
 	// Let yt-dlp enforce this timestamp instead of immediately receiving a 403.
 	AvailableAt       *float64                `json:"available_at,omitempty"`

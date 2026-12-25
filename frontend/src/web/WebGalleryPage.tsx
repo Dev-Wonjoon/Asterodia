@@ -93,7 +93,13 @@ export function WebGalleryPage({ title, filter, emptyMessage, onExplorerChange, 
         void check(); const timer = setInterval(check, 5000)
         return () => { alive = false; clearInterval(timer) }
     }, [])
-    useInfiniteScroll({ rootRef: root, targetRef: sentinel, enabled: explorerId === null && list.status === 'ready' && list.page.hasNextPage && !list.refreshing && !list.loadingMore && !list.moreError && !list.error && !detail.mediaId && !viewer, onLoadMore: store.loadMore })
+    useInfiniteScroll({
+        rootRef: root,
+        targetRef: sentinel,
+        enabled: explorerId === null && list.status === 'ready' && list.page.hasNextPage && !list.refreshing && !list.loadingMore && !list.moreError && !list.error && !detail.mediaId && !viewer,
+        preservePosition: { listKey: filterKey, items: list.page.data },
+        onLoadMore: store.loadMore
+    })
     useLayoutEffect(() => {
         if (!anchor || list.refreshing) return
         const card = root.current?.querySelector(`[data-album-id="${anchor.id}"]`)

@@ -3,6 +3,7 @@ import { act, createElement as h } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { GalleryCardActions } from '@renderer/features/gallery/GalleryCardActions'
 import { GalleryCard } from '@renderer/features/gallery/GalleryCard'
+import { ToastProvider } from '@renderer/app/providers/ToastProvider'
 import type { MediaSummaryDto } from '@contracts/media-v2'
 import { cleanupReact, clickButton, mount } from './reactHarness'
 
@@ -33,12 +34,15 @@ async function contextMenu(target: Element, pointer = true) {
     return event
 }
 
-it('floats the full image at 250% without a backdrop inside the viewport on mouse hover', async () => {
+it.each([
+    { layout: 'card', details: false, width: 240, height: 135, previewWidth: 225, previewHeight: 337.5 },
+    { layout: 'details', details: true, width: 40, height: 40, previewWidth: 200 / 3, previewHeight: 100 },
+])('floats the full image at 250% without a backdrop in $layout view', async ({ details, width, height, previewWidth, previewHeight }) => {
     const { element } = cardActions()
-    await mount(h(GalleryCard, { ...element.props, previewPath: '/portrait.jpg', resolveUrl: path => path ?? null }))
+    await mount(h(ToastProvider, null, h(GalleryCard, { ...element.props, details, previewPath: '/portrait.jpg', resolveUrl: path => path ?? null })))
     const card = document.querySelector('article')!, image = card.querySelector<HTMLImageElement>('[data-card-focus] img')!
     const preview = () => document.querySelector<HTMLImageElement>('[data-gallery-floating-thumbnail]')
-    vi.spyOn(image, 'getBoundingClientRect').mockReturnValue(new DOMRect(window.innerWidth - 240, 4, 240, 135))
+    vi.spyOn(image, 'getBoundingClientRect').mockReturnValue(new DOMRect(window.innerWidth - width, 4, width, height))
     expect(image.classList.contains('object-contain')).toBe(true)
 
     const enter = (pointerType: string) => act(async () => card.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType })))
@@ -55,9 +59,9 @@ it('floats the full image at 250% without a backdrop inside the viewport on mous
     expect(floating.classList.contains('pointer-events-none')).toBe(true)
     expect(floating.classList.contains('object-contain')).toBe(true)
     expect(floating.className).not.toMatch(/\b(?:bg|ring|shadow)-/)
-    expect(floating.style.width).toBe('225px')
-    expect(floating.style.height).toBe('337.5px')
-    expect(floating.style.left).toBe(`${window.innerWidth - 233}px`)
+    expect(parseFloat(floating.style.width)).toBeCloseTo(previewWidth)
+    expect(parseFloat(floating.style.height)).toBeCloseTo(previewHeight)
+    expect(parseFloat(floating.style.left)).toBeCloseTo(window.innerWidth - previewWidth - 8)
     expect(floating.style.top).toBe('8px')
     expect(floating.style.transitionDuration).toBe('100ms')
     expect(floating.classList.contains('starting:opacity-0')).toBe(true)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -78,8 +79,26 @@ func TestYtdlpDownloadMerge(t *testing.T) {
 	var rangedRequests atomic.Int32
 	var videoAvailable, audioAvailable atomic.Int64
 	var earlyRequests, mediaRequests atomic.Int32
+	var forbiddenRequests, alternateRequests, initialChunks atomic.Int32
 	files := http.FileServer(http.Dir(sourceDir))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/video-forbidden.mp4", "/audio-forbidden.m4a", "/alternate-forbidden.mp4":
+			forbiddenRequests.Add(1)
+			http.Error(w, "format unavailable", http.StatusForbidden)
+			return
+		case "/interrupted-video.mp4":
+			if !strings.HasPrefix(r.Header.Get("Range"), "bytes=0-") {
+				forbiddenRequests.Add(1)
+				http.Error(w, "remaining ranges unavailable", http.StatusForbidden)
+				return
+			}
+			initialChunks.Add(1)
+			r.URL.Path = "/video-720.mp4"
+		case "/alternate-video.mp4":
+			alternateRequests.Add(1)
+			r.URL.Path = "/video-720.mp4"
+		}
 		if requireTransportHeader.Load() && r.Header.Get("X-Extractor-Context") != "fixture-token" {
 			http.Error(w, "extractor context missing", http.StatusForbidden)
 			return
@@ -132,6 +151,11 @@ func TestYtdlpDownloadMerge(t *testing.T) {
 		audioOnly         bool
 		omitAvailability  bool
 		transportHeader   bool
+		blocked           string
+		alternateHeight   int
+		alternateFPS      int
+		wantRetry         bool
+		retryFails        bool
 	}{
 		{name: "best", quality: "best", wantHeight: 720},
 		{name: "480", quality: "480", wantHeight: 480},
@@ -147,6 +171,12 @@ func TestYtdlpDownloadMerge(t *testing.T) {
 		{name: "available-null", quality: "best", wantHeight: 720, availability: "null"},
 		{name: "missing-availability-reproduces-403", quality: "best", availability: "video", omitAvailability: true},
 		{name: "cancel-availability-wait", quality: "best", availability: "cancel"},
+		{name: "retry-video-forbidden", quality: "best", wantHeight: 720, blocked: "video", alternateHeight: 720, alternateFPS: 30, wantRetry: true},
+		{name: "retry-after-a-partial-video", quality: "best", wantHeight: 720, blocked: "partial-video", alternateHeight: 720, alternateFPS: 30, wantRetry: true},
+		{name: "skip-lower-resolution", quality: "best", blocked: "video", alternateHeight: 480, alternateFPS: 30},
+		{name: "skip-different-frame-rate", quality: "best", blocked: "video", alternateHeight: 720, alternateFPS: 60},
+		{name: "skip-audio-forbidden", quality: "best", blocked: "audio", alternateHeight: 720, alternateFPS: 30},
+		{name: "stop-after-one-failed-retry", quality: "best", blocked: "video", alternateHeight: 720, alternateFPS: 30, wantRetry: true, retryFails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requireRange.Store(tc.chunked)
@@ -154,12 +184,19 @@ func TestYtdlpDownloadMerge(t *testing.T) {
 			rangedRequests.Store(0)
 			earlyRequests.Store(0)
 			mediaRequests.Store(0)
+			forbiddenRequests.Store(0)
+			alternateRequests.Store(0)
+			initialChunks.Store(0)
 			videoAvailable.Store(0)
 			audioAvailable.Store(0)
 			now := time.Now().Unix()
 			switch tc.availability {
 			case "video":
-				videoAvailable.Store(now + 4)
+				if tc.omitAvailability {
+					videoAvailable.Store(math.MaxInt64)
+				} else {
+					videoAvailable.Store(now + 4)
+				}
 			case "audio":
 				audioAvailable.Store(now + 4)
 			case "cancel":
@@ -167,7 +204,7 @@ func TestYtdlpDownloadMerge(t *testing.T) {
 				audioAvailable.Store(now + 60)
 			}
 			input := raw
-			if tc.downloaderOptions != "" || tc.availability != "" || tc.transportHeader {
+			if tc.downloaderOptions != "" || tc.availability != "" || tc.transportHeader || tc.blocked != "" {
 				var info map[string]any
 				if err := json.Unmarshal(raw, &info); err != nil {
 					t.Fatal(err)
@@ -193,6 +230,34 @@ func TestYtdlpDownloadMerge(t *testing.T) {
 						}
 					}
 				}
+				if tc.blocked != "" {
+					formats := info["formats"].([]any)
+					audio := formats[0].(map[string]any)
+					video := formats[2].(map[string]any)
+					video["fps"] = 30
+					switch tc.blocked {
+					case "audio":
+						audio["url"] = server.URL + "/audio-forbidden.m4a"
+					case "video":
+						video["url"] = server.URL + "/video-forbidden.mp4"
+					case "partial-video":
+						video["url"] = server.URL + "/interrupted-video.mp4"
+						video["downloader_options"] = map[string]int{"http_chunk_size": 1024}
+					}
+					alternateURL := server.URL + "/alternate-video.mp4"
+					if tc.retryFails {
+						alternateURL = server.URL + "/alternate-forbidden.mp4"
+					}
+					formats[2] = map[string]any{"format_id": "v720-alt", "ext": "mp4", "height": tc.alternateHeight,
+						"fps": tc.alternateFPS, "vcodec": "h264", "acodec": "none", "url": alternateURL}
+					formats = append(formats, video)
+					if tc.retryFails {
+						backup := map[string]any{"format_id": "v720-backup", "ext": "mp4", "height": tc.alternateHeight,
+							"fps": tc.alternateFPS, "vcodec": "h264", "acodec": "none", "url": server.URL + "/alternate-video.mp4"}
+						formats = append([]any{backup}, formats...)
+					}
+					info["formats"] = formats
+				}
 				input, err = json.Marshal(info)
 				if err != nil {
 					t.Fatal(err)
@@ -212,8 +277,12 @@ func TestYtdlpDownloadMerge(t *testing.T) {
 			downloadCtx, stop := context.WithCancel(ctx)
 			defer stop()
 			var cancelledDuringSleep atomic.Bool
+			var resets atomic.Int32
 			var finishedTransfers sync.Map
 			downloadCtx = engine.WithOutputObserver(downloadCtx, func(output engine.Output) {
+				if output.Engine == "yt-dlp" && output.Stream == "system" && output.Text == engine.YtdlpTransferReset {
+					resets.Add(1)
+				}
 				if tc.availability == "cancel" && strings.Contains(output.Text, "Sleeping") {
 					cancelledDuringSleep.Store(true)
 					stop()
@@ -254,6 +323,34 @@ func TestYtdlpDownloadMerge(t *testing.T) {
 					t.Fatalf("필드 누락 시 403 미재현: err=%v, early=%d", err, earlyRequests.Load())
 				}
 				return
+			}
+			if tc.blocked != "" {
+				wantReset := int32(0)
+				if tc.wantRetry {
+					wantReset = 1
+				}
+				if forbiddenRequests.Load() == 0 || resets.Load() != wantReset {
+					t.Fatalf("403 재시도 횟수 불일치: 403=%d 진행률 초기화=%d 기대=%d 오류=%v", forbiddenRequests.Load(), resets.Load(), wantReset, err)
+				}
+				if !tc.wantRetry || tc.retryFails {
+					if err == nil || !strings.Contains(err.Error(), "HTTP Error 403") || alternateRequests.Load() != 0 {
+						t.Fatalf("예상한 403 실패가 유지되지 않았습니다: 오류=%v 대체 요청=%d", err, alternateRequests.Load())
+					}
+					if tc.retryFails {
+						entries, readErr := os.ReadDir(stageDir)
+						if readErr != nil || len(entries) != 0 || !strings.Contains(err.Error(), "같은 화질 스트림 재시도 실패") {
+							t.Fatalf("재시도 실패 후 작업 폴더 또는 오류 불일치: %v, %v, %v", entries, readErr, err)
+						}
+					}
+					return
+				}
+				if alternateRequests.Load() != 1 || (tc.blocked == "partial-video" && initialChunks.Load() == 0) {
+					t.Fatalf("대체 스트림 또는 부분 전송 누락: 대체 요청=%d 초기 조각=%d", alternateRequests.Load(), initialChunks.Load())
+				}
+				entries, readErr := os.ReadDir(stageDir)
+				if readErr != nil || len(entries) != 1 || entries[0].Name() != "media.mp4" || path != filepath.Join(stageDir, "media.mp4") {
+					t.Fatalf("재시도 출력을 하나의 파일로 정리하지 못했습니다: %v, %v, %v", entries, readErr, err)
+				}
 			}
 			if err != nil {
 				t.Fatalf("병합 실패: %v", err)
