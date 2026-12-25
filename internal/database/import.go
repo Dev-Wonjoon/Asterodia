@@ -442,6 +442,21 @@ func (m *merge) run() error {
 			}
 		}
 	}
+	for _, r := range m.data["file_favorite"] {
+		row := clone(r)
+		if err := m.remap(row, "file_id", "media_file"); err != nil {
+			return err
+		}
+		var owner int64
+		if err := m.q.QueryRowContext(m.ctx, "SELECT media_id FROM media_file WHERE id=?", row["file_id"]).Scan(&owner); err != nil {
+			return err
+		}
+		if m.newMedia[owner] {
+			if _, err := insert(m.ctx, m.q, "file_favorite", row); err != nil {
+				return err
+			}
+		}
+	}
 	for _, table := range []string{"media_tag", "media_platform", "favorite"} {
 		for _, r := range m.data[table] {
 			row := clone(r)

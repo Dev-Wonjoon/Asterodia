@@ -230,21 +230,24 @@ it('protects typing, composition, held keys and another modal after marquee sele
   expect(document.querySelector('[role=dialog]')).toBeNull()
  } finally { await cleanupReact(); drag.dispose() }
 })
-it('does not apply collection metadata shortcuts to a marquee of individual files', async () => {
- setup(); fileRows(); await mount(h(GalleryPage)); const drag = await startMetadataMarquee()
+it('stars selected file cards independently while leaving their group tags alone', async () => {
+ setup(); fileRows(); store.edit.mockResolvedValue(true); await mount(h(GalleryPage)); const drag = await startMetadataMarquee()
  try {
   await drag.finish(); expect(document.querySelectorAll('[data-selected=true]')).toHaveLength(2)
-  for (const key of ['t', 'f'] as const) expect((await pressMetadataKey(key)).defaultPrevented).toBe(false)
-  expect(document.querySelector('[role=dialog]')).toBeNull(); expect(mocks.bulk).not.toHaveBeenCalled(); expect(store.edit).not.toHaveBeenCalled()
+  expect((await pressMetadataKey('t')).defaultPrevented).toBe(false)
+  expect((await pressMetadataKey('f')).defaultPrevented).toBe(true)
+  expect(document.querySelector('[role=dialog]')).toBeNull(); expect(mocks.bulk).not.toHaveBeenCalled()
+  expect(store.edit.mock.calls).toEqual([[{ mediaId: 1, expectedRevision: 4, favoriteFileId: 11, isFavorite: true }], [{ mediaId: 1, expectedRevision: 4, favoriteFileId: 12, isFavorite: true }]])
  } finally { await cleanupReact(); drag.dispose() }
 })
-it('toggles fully favorited marquee selections off and limits mixed selections to collections', async () => {
+it('unfavorites the album and the individual file in a mixed selection', async () => {
  setup(); mocks.state.list.page.data.forEach((item: any) => { item.isFavorite = true }); mocks.bulk.mockResolvedValue({ succeeded: [], failed: [] })
- const { file } = singleVideo(); Object.assign(mocks.state.list.page.data[1], { galleryFile: { ...file, id: 12, mediaId: 2 } })
+ const { file } = singleVideo(); Object.assign(mocks.state.list.page.data[1], { galleryFile: { ...file, id: 12, mediaId: 2, isFavorite: true } })
  await mount(h(GalleryPage)); const drag = await startMetadataMarquee()
  try {
   await drag.finish(); expect((await pressMetadataKey('f')).defaultPrevented).toBe(true)
   expect(mocks.bulk).toHaveBeenCalledExactlyOnceWith([{ mediaId: 1, revision: 4 }], { kind: 'favorite', value: false }, expect.any(Function))
+  expect(store.edit).toHaveBeenCalledExactlyOnceWith({ mediaId: 2, expectedRevision: 4, favoriteFileId: 12, isFavorite: false })
  } finally { await cleanupReact(); drag.dispose() }
 })
 function fileRows() {
@@ -965,8 +968,8 @@ it('shows file actions in an expanded album and removes only that membership', a
  Object.assign(mocks.state.list.page.data[0],{isUserAlbum:true,title:'사진 앨범',galleryFile:{id:11,mediaId:77,title:'사진 11',kind:'image',filepath:'C:/fixture/second.jpg'}})
  await mount(h(GalleryPage));await clickButton('사진 11 더보기')
  const labels=[...document.querySelectorAll('[role="menuitem"]')].map(item=>item.textContent)
- expect(labels).toEqual(expect.arrayContaining(['감상하기','상세 정보','앨범에 추가','파일 위치 열기','앨범에서 제거']))
- for(const label of ['앨범 편집','앨범 접기','등록 해제','제목 편집','즐겨찾기 추가']) expect(labels).not.toContain(label)
+ expect(labels).toEqual(expect.arrayContaining(['감상하기','상세 정보','앨범에 추가','파일 위치 열기','앨범에서 제거','즐겨찾기 추가']))
+ for(const label of ['앨범 편집','앨범 접기','등록 해제','제목 편집']) expect(labels).not.toContain(label)
  await clickButton('파일 위치 열기')
  expect(api.showItemInFolder).toHaveBeenCalledExactlyOnceWith('C:/fixture/second.jpg')
  expect(mocks.mediaGet).not.toHaveBeenCalled()

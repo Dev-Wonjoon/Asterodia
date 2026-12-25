@@ -510,15 +510,13 @@ export function createGalleryStore(
     function edited(media: MediaSummaryDto) {
         const page = snapshot.list.page
 
-        const listed = page.data.some((previous) => previous.id === media.id)
-
         const removeFromList = favoritesOnly && !media.isFavorite
-
-        const data = removeFromList
-            ? page.data.filter((previous) => previous.id !== media.id)
-            : page.data.map((previous) => (previous.id === media.id ? { ...previous, ...media, ...(previous.galleryFile ? { isPinned: previous.isPinned } : {}) } : previous))
-
-        const total = removeFromList && listed ? Math.max(0, page.total - 1) : page.total
+        const data = page.data.flatMap(previous => {
+            if (previous.id !== media.id) return [previous]
+            if (removeFromList && !previous.galleryFile?.isFavorite) return []
+            return [{ ...previous, ...media, ...(previous.galleryFile ? { isPinned: previous.isPinned } : {}) }]
+        })
+        const total = Math.max(0, page.total - (page.data.length - data.length))
 
         publish({
             ...snapshot,
@@ -662,7 +660,7 @@ export function createGalleryStore(
                             const data = snapshot.list.page.data.flatMap(row => {
                                 const update = updates.get(row.id)
                                 if (!update) return [row]
-                                if (favoritesOnly && action.kind === 'favorite' && !action.value) return []
+                                if (favoritesOnly && action.kind === 'favorite' && !action.value && !row.galleryFile?.isFavorite) return []
                                 return [{ ...row, revision: update.revision, ...(action.kind === 'favorite' ? { isFavorite: action.value } : {}) }]
                             })
                             const detail = snapshot.detail.data
@@ -838,6 +836,7 @@ export function createGalleryStore(
         },
 
         edit: (input: MediaEditRequest): Promise<boolean> => {
+            if (input.favoriteFileId) return mutate(() => api.edit(input), () => {}, null)
             const metadataOnly = Object.keys(input).every(key => ['mediaId','expectedRevision','tagChange','platformChange','isFavorite'].includes(key)) && (input.tagChange || input.platformChange || input.isFavorite !== undefined)
             const base = snapshot.detail.data?.id === input.mediaId ? snapshot.detail.data : snapshot.list.page.data.find(row => row.id === input.mediaId)
             if (metadataOnly && api.bulkEdit && base && (!(input.tagChange?.removeIds?.length) || snapshot.detail.data?.id === input.mediaId)) return editMetadata(input)

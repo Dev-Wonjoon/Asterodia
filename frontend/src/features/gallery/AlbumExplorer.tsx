@@ -3,7 +3,7 @@ import { getApi } from '@renderer/shared/api'
 import type { MoveSelection } from '@contracts/file-move-api'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowLeft, ArrowRight, ArrowUp, ChevronDown, Folder, Menu, RefreshCw } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ArrowUp, ChevronDown, Folder, Menu, RefreshCw, Star } from 'lucide-react'
 import { translate, translateError, getLocale, useLanguage } from '@renderer/shared/i18n'
 import { blockingDialog, isTextInput, matchShortcut } from '../../../../internal/webserver/web/shortcuts.js'
 import { GalleryBulkDialog } from './GalleryBulkDialog'
@@ -58,7 +58,7 @@ function ExplorerMenu({ disabled, children }: { disabled: boolean; children: (ru
     </>
 }
 
-export function AlbumExplorer({ mediaId, initialFilter = {}, onClose, onChanged, allowReveal = true, allowConversion = true }: { mediaId: number; initialFilter?: MediaFilter; onClose: () => void; onChanged: () => void; allowReveal?: boolean; allowConversion?: boolean }) {
+export function AlbumExplorer({ mediaId, initialFilter = {}, onClose, onChanged, allowReveal = true, allowConversion = true, fileFavorites = false }: { mediaId: number; initialFilter?: MediaFilter; onClose: () => void; onChanged: () => void; allowReveal?: boolean; allowConversion?: boolean; fileFavorites?: boolean }) {
     const visibility = useContentVisibility()
     const [history, setHistory] = useState([{ id: mediaId, key: 0, filter: initialFilter }]), [index, setIndex] = useState(0)
     const sequence = useRef(0), snapshots = useRef(new Map<number, ExplorerSnapshot>())
@@ -66,11 +66,11 @@ export function AlbumExplorer({ mediaId, initialFilter = {}, onClose, onChanged,
     const navigate = (id: number, filter: MediaFilter) => { if (id === visit.id) return; setHistory(previous => [...previous.slice(0, index + 1), { id, key: ++sequence.current, filter }]); setIndex(index + 1) }
     const back = () => { if (index) setIndex(index - 1); else onClose() }
     return <AlbumExplorerView key={visit.key} visibility={visibility} mediaId={visit.id} initialFilter={visit.filter} initial={snapshots.current.get(visit.key)} remember={snapshot => snapshots.current.set(visit.key, snapshot)}
-        allowReveal={allowReveal} allowConversion={allowConversion} onNavigate={navigate} onBack={back} canForward={index < history.length - 1} onForward={() => setIndex(index + 1)} onClose={onClose} onChanged={onChanged} />
+        allowReveal={allowReveal} allowConversion={allowConversion} fileFavorites={fileFavorites} onNavigate={navigate} onBack={back} canForward={index < history.length - 1} onForward={() => setIndex(index + 1)} onClose={onClose} onChanged={onChanged} />
 }
 
-function AlbumExplorerView({ visibility, mediaId, initialFilter, initial, remember, onNavigate, onBack, canForward, onForward, onClose, onChanged, allowReveal, allowConversion }: {
-    allowReveal: boolean; allowConversion: boolean
+function AlbumExplorerView({ visibility, mediaId, initialFilter, initial, remember, onNavigate, onBack, canForward, onForward, onClose, onChanged, allowReveal, allowConversion, fileFavorites }: {
+    allowReveal: boolean; allowConversion: boolean; fileFavorites: boolean
     visibility: ReturnType<typeof useContentVisibility>
     mediaId: number; initialFilter: MediaFilter; initial?: ExplorerSnapshot; remember: (snapshot: ExplorerSnapshot) => void
     onNavigate: (id: number, filter: MediaFilter) => void; onBack: () => void; canForward: boolean; onForward: () => void; onClose: () => void; onChanged: () => void
@@ -122,37 +122,53 @@ function AlbumExplorerView({ visibility, mediaId, initialFilter, initial, rememb
     async function changeMetadata(values: AlbumEntry[], names?: string[]) {
         if (metadataLock.current || !values.length) return
         metadataLock.current = true; setMetadataBusy(true); setMetadataError(''); setTagTargets(null)
+        let changed = false
         try {
+            const api = getApi().media
+            const files = new Map<number, Extract<AlbumEntry, { kind: 'file' }>>()
             const media = new Map<number, MediaSummaryDto>()
             for (const entry of values) {
+                if (!names && fileFavorites && entry.kind === 'file') {
+                    files.set(entry.file.id, entry)
+                    continue
+                }
                 const id = entry.kind === 'album' ? entry.album.id : entry.file.mediaId
                 if (media.has(id)) continue
-                const result = await getApi().media.get({ mediaId: id, fileLimit: 1, fileOffset: 0 })
+                const result = await api.get({ mediaId: id, fileLimit: 1, fileOffset: 0 })
                 if (!live.current) return
                 if (!result.ok) throw new Error(translateError(result.error))
                 media.set(id, result.data)
             }
             const summaries = [...media.values()], selection = summaries.map(item => ({ mediaId: item.id, revision: item.revision }))
-            const isFavorite = summaries.some(item => !item.isFavorite)
-            const api = getApi().media
-            if (api.bulkEdit) {
+            const isFavorite = summaries.some(item => !item.isFavorite) || [...files.values()].some(entry => !entry.file.isFavorite)
+            if (selection.length && api.bulkEdit) {
                 const result = await api.bulkEdit({ selection, ...(names ? { addTags: names } : { isFavorite }) })
-                if (!live.current) return
                 if (!result.ok) throw new Error(translateError(result.error))
-                if (result.data.updated.length) onChanged()
+                changed = result.data.updated.length > 0
                 if (result.data.failed.length) throw new Error(result.data.failed.map(item => translateError(item.error)).join('\n'))
             } else {
                 for (const item of summaries) {
                     if (!live.current) return
                     const result = await api.edit({ mediaId: item.id, expectedRevision: item.revision, ...(names ? { tagChange: { addNames: names } } : { isFavorite }) })
                     if (!result.ok) throw new Error(translateError(result.error))
-                    if (live.current) onChanged()
+                    changed = true
                 }
+            }
+            for (const { file } of files.values()) {
+                if (!live.current) return
+                if (Boolean(file.isFavorite) === isFavorite) continue
+                const owner = await api.get({ mediaId: file.mediaId, fileLimit: 1, fileOffset: 0 })
+                if (!live.current) return
+                if (!owner.ok) throw new Error(translateError(owner.error))
+                const result = await api.edit({ mediaId: file.mediaId, expectedRevision: owner.data.revision, favoriteFileId: file.id, isFavorite })
+                if (!result.ok) throw new Error(translateError(result.error))
+                changed = true
             }
         } catch (error) { if (live.current) setMetadataError(error instanceof Error ? error.message : translate('conversion.requestFailed')) }
         finally {
             metadataLock.current = false
             if (live.current) {
+                if (changed) onChanged()
                 restore.current = { ...snapshot.current, scrollTop: root.current?.scrollTop ?? 0, focused: focused.current }
                 setMetadataBusy(false); reader.refresh()
             }
@@ -254,6 +270,17 @@ function AlbumExplorerView({ visibility, mediaId, initialFilter, initial, rememb
         return column === 'kind' ? translate(entry.file.kind === 'image' ? 'gallery.image' : entry.file.kind === 'video' ? 'media.video' : entry.file.kind === 'audio' ? 'media.audio' : 'media.file') : column === 'size' ? entry.file.filesize == null ? '—' : formatBytes(entry.file.filesize) : column === 'date' ? date(entry.file.createdAt) : duration(entry.file.duration)
     }
     const preview = (entry: AlbumEntry, large = false) => entry.kind === 'album' ? <Folder aria-hidden="true" className={large ? 'mx-auto h-24 w-24 text-amber-400' : 'size-5 shrink-0 text-amber-400'} /> : <MediaPreview path={entry.file.thumbnailPath ?? entry.file.previewPath ?? (entry.file.kind === 'image' ? entry.file.filepath : null)} title={entryTitle(entry)} className={large ? 'aspect-video w-full rounded object-contain' : 'size-8 shrink-0 rounded object-cover'} />
+    function favoriteButton(entry: AlbumEntry, className = '') {
+        if (!fileFavorites || entry.kind !== 'file') return null
+        const favorite = Boolean(entry.file.isFavorite)
+        const label = translate(favorite ? 'gallery.favorite.remove' : 'gallery.favorite.add')
+        return <button type="button" disabled={blocked} aria-pressed={favorite} aria-label={entryTitle(entry) + translate(favorite ? 'gallery.removeFromFavorites' : 'gallery.addToFavorites')} title={label}
+            className={`${className} shrink-0 rounded-md bg-[var(--bg-app)] p-1.5 hover:bg-[var(--bg-active)] disabled:opacity-40 ${favorite ? 'text-amber-500' : 'text-[var(--text-muted)]'}`}
+            onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() }} onDoubleClick={event => event.stopPropagation()}
+            onClick={event => { event.stopPropagation(); void changeMetadata([entry]) }}>
+            <Star className="size-4" aria-hidden="true" fill={favorite ? 'currentColor' : 'none'} />
+        </button>
+    }
     return <section aria-label={translate('explorer.title')} onKeyDown={keydown} onMouseUpCapture={mouseNavigation} className="flex h-full min-h-0 flex-col">
         {tagTargets && <GalleryBulkDialog count={new Set(tagTargets.map(entry => entry.kind === 'album' ? entry.album.id : entry.file.mediaId)).size} remove={false} onClose={() => setTagTargets(null)} onApply={names => void changeMetadata(tagTargets, names)} />}
         {metadataError && <p role="alert" className="text-sm text-red-500">{metadataError}</p>}
@@ -314,12 +341,13 @@ function AlbumExplorerView({ visibility, mediaId, initialFilter, initial, rememb
                         const key = entryKey(entry)
                         return <tr key={key} data-explorer-key={key} tabIndex={0} aria-selected={selected.has(key)} onFocus={() => { focused.current = key }} onClick={event => !blocked && select(entry, event)} onDoubleClick={event => { if (!(event.target as Element).closest('input,label')) open(entry) }} className="border-t border-[var(--border-line)] aria-selected:bg-[var(--bg-active)]">
                             <td className="p-2"><input type="checkbox" data-gallery-select aria-label={translate('explorer.select', { name: entryTitle(entry) })} checked={selected.has(key)} disabled={blocked} onClick={event => event.stopPropagation()} onChange={() => select(entry, { ctrlKey: true, metaKey: false, shiftKey: false })} /></td>
-                            <td className="p-2"><button type="button" className="flex items-center gap-2 text-left" disabled={blocked} onClick={event => { if (!event.detail) open(entry) }}>{preview(entry)}<span className="break-all">{entryTitle(entry)}</span></button></td>{preferences.columns.map(column => <td key={column} className="whitespace-nowrap p-2">{cell(entry, column)}</td>)}
+                            <td className="p-2"><div className="flex items-center gap-2"><button type="button" className="flex items-center gap-2 text-left" disabled={blocked} onClick={event => { if (!event.detail) open(entry) }}>{preview(entry)}<span className="break-all">{entryTitle(entry)}</span></button>{favoriteButton(entry)}</div></td>{preferences.columns.map(column => <td key={column} className="whitespace-nowrap p-2">{cell(entry, column)}</td>)}
                         </tr>
                     })}</tbody></table> : <div role="listbox" aria-label={translate('explorer.contents')} aria-multiselectable="true" className={preferences.mode === 'icons' ? 'grid items-start gap-3' : 'space-y-1'} style={preferences.mode === 'icons' ? { gridTemplateColumns: `repeat(auto-fill,minmax(min(${preferences.iconSize}px,100%),1fr))` } : undefined}>
                         {entries.map(entry => { const key = entryKey(entry); return <div key={key} role="option" data-explorer-key={key} tabIndex={0} aria-selected={selected.has(key)} onFocus={() => { focused.current = key }} onClick={event => !blocked && select(entry, event)} onDoubleClick={event => { if (!(event.target as Element).closest('input,label')) open(entry) }} className={'relative rounded-lg border border-[var(--border-line)] p-2 aria-selected:border-[var(--color-primary)] aria-selected:bg-[var(--bg-active)] ' + (preferences.mode === 'list' ? 'flex items-center gap-3' : 'space-y-2')}>
                             <input type="checkbox" data-gallery-select className={preferences.mode === 'icons' ? 'absolute left-2 top-2 z-10' : ''} aria-label={translate('explorer.select', { name: entryTitle(entry) })} checked={selected.has(key)} disabled={blocked} onClick={event => event.stopPropagation()} onChange={() => select(entry, { ctrlKey: true, metaKey: false, shiftKey: false })} />
                             {preview(entry, preferences.mode === 'icons')}<span className="block min-w-0 break-all text-sm">{entryTitle(entry)}</span>
+                            {favoriteButton(entry, preferences.mode === 'icons' ? 'absolute right-2 top-2 z-10 mt-0' : 'ml-auto')}
                         </div> })}
                     </div>}
                 </div>

@@ -188,7 +188,10 @@ it('keeps individual file actions available and explains that tags belong to the
     await clickButton('영상 고정 해제')
     expect(p.onAdd).toHaveBeenCalledOnce()
     expect(p.onTogglePin).toHaveBeenCalledOnce()
-    expect(document.querySelector('[aria-label="영상 즐겨찾기 추가"]')).toBeNull()
+    const favorite = document.querySelector<HTMLButtonElement>('[aria-label="영상 즐겨찾기 추가"]')!
+    expect(favorite.getAttribute('aria-pressed')).toBe('false')
+    await act(async () => favorite.click())
+    expect(p.onToggleFavorite).toHaveBeenCalledOnce()
 })
 
 it('honors mutation locks and read-only clients for the direct actions', async () => {

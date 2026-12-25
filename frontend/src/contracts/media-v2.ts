@@ -124,6 +124,7 @@ export interface MediaEditRequest {
         removeIds?: number[]
     }
     isFavorite?: boolean
+    favoriteFileId?: number
     isPinned?: boolean
     pinFileId?: number
 }
@@ -205,6 +206,7 @@ export interface MediaFileDto {
     extension?: string | null
     id: number
     mediaId: number
+    isFavorite?: boolean
     fileKey: string
     fileUuid: string
     filenameToken: string

@@ -32,11 +32,11 @@ func TestV14MigrationPreservesSourcesAndIndexesCachedPaths(t *testing.T) {
 	if err = db.QueryRowContext(ctx, "SELECT count(*) FROM platform WHERE name='Original source'").Scan(&retained); err != nil {
 		t.Fatal(err)
 	}
-	if version != 16 || retained != 1 {
+	if version != schemaVersion || retained != 1 {
 		t.Fatal(version, retained)
 	}
 	var backupPath string
-	if err = db.QueryRowContext(ctx, "SELECT backup_path FROM migration_run WHERE target_version=16").Scan(&backupPath); err != nil {
+	if err = db.QueryRowContext(ctx, "SELECT backup_path FROM migration_run WHERE target_version=?", schemaVersion).Scan(&backupPath); err != nil {
 		t.Fatal(err)
 	}
 	backup, err := connectFile(backupPath, "ro")

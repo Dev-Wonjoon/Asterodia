@@ -81,6 +81,7 @@ type EditRequest struct {
 	} `json:"tagChange"`
 	PlatformChange *PlatformChange `json:"platformChange"`
 	IsFavorite     *bool           `json:"isFavorite"`
+	FavoriteFileID int64           `json:"favoriteFileId"`
 	IsPinned       *bool           `json:"isPinned"`
 	PinFileID      int64           `json:"pinFileId"`
 }
@@ -151,6 +152,9 @@ func objects(ctx context.Context, q queryer, stmt string, args ...any) ([]Object
 			if b, ok := values[i].([]byte); ok {
 				values[i] = string(b)
 			}
+			if col == "isFavorite" {
+				values[i] = values[i] == int64(1)
+			}
 			obj[col] = values[i]
 		}
 		result = append(result, obj)
@@ -191,11 +195,13 @@ func pageBounds(limit, offset int) (int, error) {
 	return limit, nil
 }
 func placeholders(n int) string { return strings.TrimSuffix(strings.Repeat("?,", n), ",") }
+
+// Fully collected posts have an album card in their profile instead of an
+// additional source card. An explicitly favorited file still uses its owner.
+const uncollectedSourceSQL = `NOT EXISTS(SELECT 1 FROM instagram_profile_source ips WHERE ips.source_media_id=m.id AND NOT EXISTS(SELECT 1 FROM media_file f WHERE f.media_id=m.id AND NOT EXISTS(SELECT 1 FROM user_album_file a JOIN media_file collected ON collected.id=a.file_id WHERE a.album_id=ips.album_id AND (a.file_id=f.id OR (f.external_id IS NOT NULL AND f.external_id<>'' AND collected.external_id=f.external_id)))))`
+
 func filterSQL(req ListRequest) (string, []any, error) {
-	// Retain post records for history and re-download, while listing a fully
-	// collected post only through its profile album. Removing the album or a
-	// membership exposes the original source again.
-	where := []string{`NOT EXISTS(SELECT 1 FROM instagram_profile_source ips WHERE ips.source_media_id=m.id AND NOT EXISTS(SELECT 1 FROM media_file f WHERE f.media_id=m.id AND NOT EXISTS(SELECT 1 FROM user_album_file a JOIN media_file collected ON collected.id=a.file_id WHERE a.album_id=ips.album_id AND (a.file_id=f.id OR (f.external_id IS NOT NULL AND f.external_id<>'' AND collected.external_id=f.external_id)))))`}
+	where := []string{uncollectedSourceSQL}
 	args := []any{}
 	f := req.Filter
 	if len(f.Tags) > 100 || len(f.Platforms) > 100 || len(f.Authors) > 100 || len(f.Keyword) > 2000 || (f.TagMode != "" && f.TagMode != "and" && f.TagMode != "or") || (f.CreatedFrom != nil && f.CreatedTo != nil && *f.CreatedFrom > *f.CreatedTo) {
@@ -321,7 +327,7 @@ func (s *Service) List(ctx context.Context, req ListRequest) api.Result {
 	return api.Success(Object{"data": data, "total": total, "hasNextPage": int64(req.Offset+len(data)) < total})
 }
 
-const fileSQL = `SELECT id,media_id AS mediaId,file_key AS fileKey,file_uuid AS fileUuid,filename_token AS filenameToken,directory_id AS directoryId,storage_kind AS storageKind,source_url AS sourceUrl,title,filepath,relative_path AS relativePath,kind,position,filesize,duration,detected_format AS detectedFormat,width,height,orientation,frame_count AS frameCount,page_count AS pageCount,primary_image_index AS primaryImageIndex,thumbnail_path AS thumbnailPath,thumbnail_origin AS thumbnailOrigin,preview_path AS previewPath,created_at AS createdAt FROM media_file`
+const fileSQL = `SELECT id,media_id AS mediaId,file_key AS fileKey,file_uuid AS fileUuid,filename_token AS filenameToken,directory_id AS directoryId,storage_kind AS storageKind,source_url AS sourceUrl,title,filepath,relative_path AS relativePath,kind,position,filesize,duration,detected_format AS detectedFormat,width,height,orientation,frame_count AS frameCount,page_count AS pageCount,primary_image_index AS primaryImageIndex,thumbnail_path AS thumbnailPath,thumbnail_origin AS thumbnailOrigin,preview_path AS previewPath,created_at AS createdAt,EXISTS(SELECT 1 FROM file_favorite WHERE file_id=media_file.id) AS isFavorite FROM media_file`
 
 func (s *Service) Get(ctx context.Context, req GetRequest) api.Result {
 	limit, err := pageBounds(req.FileLimit, req.FileOffset)
@@ -453,6 +459,9 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) api.Result {
 	if req.PinFileID < 0 || (req.PinFileID != 0 && req.IsPinned == nil) {
 		return failure(domainError("INVALID_ARGUMENT"))
 	}
+	if req.FavoriteFileID < 0 || (req.FavoriteFileID != 0 && req.IsFavorite == nil) {
+		return failure(domainError("INVALID_ARGUMENT"))
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return failure(err)
@@ -557,7 +566,9 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) api.Result {
 		}
 	}
 	if req.IsFavorite != nil {
-		if *req.IsFavorite {
+		if req.FavoriteFileID != 0 {
+			err = editFileFavorite(ctx, tx, req.MediaID, req.FavoriteFileID, *req.IsFavorite, now)
+		} else if *req.IsFavorite {
 			_, err = tx.ExecContext(ctx, "INSERT INTO favorite(media_id,created_at) VALUES(?,?) ON CONFLICT(media_id) DO NOTHING", req.MediaID, now)
 		} else {
 			_, err = tx.ExecContext(ctx, "DELETE FROM favorite WHERE media_id=?", req.MediaID)
@@ -605,6 +616,30 @@ func (s *Service) Edit(ctx context.Context, req EditRequest) api.Result {
 		return failure(err)
 	}
 	return api.Success(obj)
+}
+
+func editFileFavorite(ctx context.Context, tx *sql.Tx, mediaID, fileID int64, favorite bool, now int64) error {
+	var owner, revision int64
+	if err := tx.QueryRowContext(ctx, `SELECT f.media_id,m.revision FROM media_file f JOIN media m ON m.id=f.media_id
+WHERE f.id=? AND (f.media_id=? OR EXISTS(SELECT 1 FROM user_album_file WHERE album_id=? AND file_id=f.id))`, fileID, mediaID, mediaID).Scan(&owner, &revision); err != nil {
+		return err
+	}
+	if owner != mediaID {
+		if err := checkWrite(ctx, tx, owner, revision); err != nil {
+			return err
+		}
+	}
+	var err error
+	if favorite {
+		_, err = tx.ExecContext(ctx, "INSERT INTO file_favorite(file_id,created_at) VALUES(?,?) ON CONFLICT DO NOTHING", fileID, now)
+	} else {
+		_, err = tx.ExecContext(ctx, "DELETE FROM file_favorite WHERE file_id=?", fileID)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE media SET revision=revision+1 WHERE id<>? AND (id=? OR id IN (SELECT album_id FROM user_album_file WHERE file_id=?))`, mediaID, owner, fileID)
+	return err
 }
 func (s *Service) UnregisterMedia(ctx context.Context, req UnregisterRequest) api.Result {
 	return s.unregister(ctx, req, true)

@@ -170,6 +170,9 @@ func validateSchema(ctx context.Context, q connection, version int) error {
 		ddl = schemaV15SQL
 	}
 	if version == 16 {
+		ddl = schemaV16SQL
+	}
+	if version == 17 {
 		ddl = schemaSQL
 	}
 	if _, err = expected.ExecContext(ctx, ddl); err != nil {

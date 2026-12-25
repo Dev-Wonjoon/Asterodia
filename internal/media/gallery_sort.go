@@ -50,8 +50,8 @@ func collapsedGalleryOrder(req ListRequest) string {
 
 // Flatten visible file slots inside SQLite before applying sort and pagination.
 // The collapsed gallery uses a separate path with one slot per album card.
-func listSortedGallery(ctx context.Context, q queryer, req ListRequest, cte string, params []any, limit int) api.Result {
-	visible := "1=1"
+func listSortedGallery(ctx context.Context, q queryer, req ListRequest, cte string, params []any, limit int, excludeFavoriteFiles string) api.Result {
+	visible := "1=1" + excludeFavoriteFiles
 	if req.GalleryView != "albums" {
 		visible += " AND NOT EXISTS(SELECT 1 FROM gallery_pin WHERE file_id=f.id)"
 	}

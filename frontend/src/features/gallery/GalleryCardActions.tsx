@@ -143,7 +143,7 @@ export function GalleryCardActions({
             }}
         >
             {primaryActions}
-            {!fileOnly && !readOnly && <button
+            {!readOnly && <button
                 type="button"
                 className={
                     iconButton + (isFavorite ? ' text-amber-500' : ' text-[var(--text-muted)]')
@@ -239,8 +239,8 @@ export function GalleryCardActions({
                     {!fileOnly && onEditAlbum && <button type="button" role="menuitem" className={menuItem} disabled={mutationDisabled} onClick={() => { closeMenu(); onEditAlbum() }}><Pencil className="size-4" aria-hidden="true" />{translate("gallery.editAlbum")}</button>}
                     {fileOnly && !readOnly && <button type="button" role="menuitem" className={menuItem} onClick={() => { closeMenu(); onOpenFolder() }}><FolderOpen className="size-4" aria-hidden="true" />{translate("gallery.openFolder")}</button>}
                     {!readOnly && onRemoveFromAlbum && <button type="button" role="menuitem" className={menuItem} disabled={mutationDisabled} onClick={() => { closeMenu(); onRemoveFromAlbum() }}><ListMinus className="size-4" aria-hidden="true" />{translate("gallery.removeFromAlbum")}</button>}
+                    {!readOnly && <button {...shortcutHint('gallery.favorite')} type="button" role="menuitem" className={menuItem} disabled={mutationDisabled || Boolean(favoriteDisabledReason)} title={favoriteDisabledReason} onClick={() => { closeMenu(); onToggleFavorite() }}><Star className="size-4" aria-hidden="true" />{isFavorite ? translate("gallery.favorite.remove") : translate("gallery.favorite.add")}</button>}
                     {!fileOnly && !readOnly && <>
-                    <button {...shortcutHint('gallery.favorite')} type="button" role="menuitem" className={menuItem} disabled={mutationDisabled || Boolean(favoriteDisabledReason)} title={favoriteDisabledReason} onClick={() => { closeMenu(); onToggleFavorite() }}><Star className="size-4" aria-hidden="true" />{isFavorite ? translate("gallery.favorite.remove") : translate("gallery.favorite.add")}</button>
                     <button {...shortcutHint('gallery.folder')} type="button" role="menuitem" className={menuItem} onClick={() => { closeMenu(); onOpenFolder() }}><FolderOpen className="size-4" aria-hidden="true" />{translate("gallery.openFolder")}</button>
                     <button
                         type="button"
