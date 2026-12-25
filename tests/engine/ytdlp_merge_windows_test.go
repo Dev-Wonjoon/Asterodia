@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -191,7 +192,11 @@ func TestYtdlpDownloadMerge(t *testing.T) {
 			now := time.Now().Unix()
 			switch tc.availability {
 			case "video":
-				videoAvailable.Store(now + 4)
+				if tc.omitAvailability {
+					videoAvailable.Store(math.MaxInt64)
+				} else {
+					videoAvailable.Store(now + 4)
+				}
 			case "audio":
 				audioAvailable.Store(now + 4)
 			case "cancel":
